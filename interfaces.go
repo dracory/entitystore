@@ -556,6 +556,10 @@ type StoreInterface interface {
 	AttributeGetString(ctx context.Context, entityID string, attributeKey string) (value string, exists bool, err error)
 	// AttributeUpdate updates an existing attribute record
 	AttributeUpdate(ctx context.Context, attr AttributeInterface) error
+	// AttributeCompareAndSwap updates an entity's attribute value only if the
+	// current value equals expectedValue; returns true when the swap applied.
+	// Implemented as a single conditional UPDATE — atomic on all dialects.
+	AttributeCompareAndSwap(ctx context.Context, entityID string, attributeKey string, expectedValue string, newValue string) (bool, error)
 
 	// EntityAttributeList retrieves all attributes for a given entity
 	EntityAttributeList(ctx context.Context, entityID string) ([]AttributeInterface, error)

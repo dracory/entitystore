@@ -90,6 +90,27 @@ func (st *storeImplementation) AttributeUpdate(ctx context.Context, attribute At
 	return err
 }
 
+// AttributeCompareAndSwap updates an entity's attribute value only if the
+// current value equals expectedValue; returns true when the swap applied.
+// Implemented as a single conditional UPDATE — atomic on all dialects.
+func (st *storeImplementation) AttributeCompareAndSwap(ctx context.Context, entityID string, attributeKey string, expectedValue string, newValue string) (bool, error) {
+	if err := validateIDLength(entityID, COLUMN_ENTITY_ID); err != nil {
+		return false, err
+	}
+
+	res, err := st.db.Query().Table(st.attributeTableName).
+		Where(COLUMN_ENTITY_ID+" = ? AND "+COLUMN_ATTRIBUTE_KEY+" = ? AND "+COLUMN_ATTRIBUTE_VALUE+" = ?", entityID, attributeKey, expectedValue).
+		Update(map[string]any{
+			COLUMN_ATTRIBUTE_VALUE: newValue,
+			COLUMN_UPDATED_AT:      carbon.Now(carbon.UTC).ToDateTimeString(carbon.UTC),
+		})
+	if err != nil {
+		return false, err
+	}
+
+	return res.RowsAffected > 0, nil
+}
+
 // AttributeDelete permanently removes an attribute record by ID
 func (st *storeImplementation) AttributeDelete(ctx context.Context, id string) error {
 	_, err := st.db.Query().Table(st.attributeTableName).Where(COLUMN_ID+" = ?", id).Delete()

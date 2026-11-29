@@ -740,3 +740,66 @@ func TestStoreAttributesSetUpdatesAllKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreAttributeCompareAndSwap(t *testing.T) {
+	db := InitDB("store_attr_cas_test")
+
+	store, err := NewStore(NewStoreOptions{
+		DB:                 db,
+		EntityTableName:    "attr_cas_entity",
+		AttributeTableName: "attr_cas_attribute",
+		AutomigrateEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	entityID := "cas-entity"
+
+	if err := store.AttributeSetString(ctx, entityID, "status", "unclaimed"); err != nil {
+		t.Fatal("AttributeSetString failed:", err)
+	}
+
+	// Wrong expected value — swap must not apply
+	swapped, err := store.AttributeCompareAndSwap(ctx, entityID, "status", "claimed", "stolen")
+	if err != nil {
+		t.Fatal("AttributeCompareAndSwap failed:", err)
+	}
+	if swapped {
+		t.Fatal("Expected swapped=false for mismatched expected value")
+	}
+	if v, _, _ := store.AttributeGetString(ctx, entityID, "status"); v != "unclaimed" {
+		t.Fatalf("value changed on failed CAS: got %q", v)
+	}
+
+	// Correct expected value — swap applies
+	swapped, err = store.AttributeCompareAndSwap(ctx, entityID, "status", "unclaimed", "claimed")
+	if err != nil {
+		t.Fatal("AttributeCompareAndSwap failed:", err)
+	}
+	if !swapped {
+		t.Fatal("Expected swapped=true")
+	}
+	if v, _, _ := store.AttributeGetString(ctx, entityID, "status"); v != "claimed" {
+		t.Fatalf("expected %q, got %q", "claimed", v)
+	}
+
+	// Second identical claim loses (claim semantics)
+	swapped, err = store.AttributeCompareAndSwap(ctx, entityID, "status", "unclaimed", "claimed")
+	if err != nil {
+		t.Fatal("AttributeCompareAndSwap failed:", err)
+	}
+	if swapped {
+		t.Fatal("Expected swapped=false — already claimed")
+	}
+
+	// Missing attribute — no-op
+	swapped, err = store.AttributeCompareAndSwap(ctx, entityID, "missing", "x", "y")
+	if err != nil {
+		t.Fatal("AttributeCompareAndSwap failed:", err)
+	}
+	if swapped {
+		t.Fatal("Expected swapped=false for missing attribute")
+	}
+}
