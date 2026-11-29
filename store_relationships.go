@@ -75,7 +75,7 @@ func (st *storeImplementation) RelationshipCreate(ctx context.Context, relations
 		log.Println("RelationshipCreate:", row)
 	}
 
-	return st.db.Query().Table(st.relationshipTableName).Create(row)
+	return st.q().Table(st.relationshipTableName).Create(row)
 }
 
 // RelationshipCreateByOptions creates a relationship using the provided options
@@ -105,7 +105,7 @@ func (st *storeImplementation) RelationshipCreateByOptions(ctx context.Context, 
 
 // RelationshipDelete removes a relationship record by ID
 func (st *storeImplementation) RelationshipDelete(ctx context.Context, relationshipID string) (bool, error) {
-	result, err := st.db.Query().Table(st.relationshipTableName).Where(COLUMN_ID+" = ?", relationshipID).Delete()
+	result, err := st.q().Table(st.relationshipTableName).Where(COLUMN_ID+" = ?", relationshipID).Delete()
 	if err != nil {
 		return false, err
 	}
@@ -115,12 +115,12 @@ func (st *storeImplementation) RelationshipDelete(ctx context.Context, relations
 
 // RelationshipDeleteAll removes all relationships for an entity (both as source and target)
 func (st *storeImplementation) RelationshipDeleteAll(ctx context.Context, entityID string) error {
-	_, err := st.db.Query().Table(st.relationshipTableName).Where(COLUMN_ENTITY_ID+" = ?", entityID).Delete()
+	_, err := st.q().Table(st.relationshipTableName).Where(COLUMN_ENTITY_ID+" = ?", entityID).Delete()
 	if err != nil {
 		return err
 	}
 
-	_, err = st.db.Query().Table(st.relationshipTableName).Where(COLUMN_RELATED_ENTITY_ID+" = ?", entityID).Delete()
+	_, err = st.q().Table(st.relationshipTableName).Where(COLUMN_RELATED_ENTITY_ID+" = ?", entityID).Delete()
 	return err
 }
 
@@ -231,7 +231,7 @@ func (st *storeImplementation) RelationshipList(ctx context.Context, query Relat
 		return nil, err
 	}
 
-	q := st.applyRelationshipFilters(st.db.Query().Table(st.relationshipTableName), query)
+	q := st.applyRelationshipFilters(st.q().Table(st.relationshipTableName), query)
 
 	sortByColumn := COLUMN_CREATED_AT
 	sortOrder := "asc"
@@ -293,7 +293,7 @@ func (st *storeImplementation) RelationshipCount(ctx context.Context, query Rela
 		return 0, err
 	}
 
-	q := st.applyRelationshipFilters(st.db.Query().Table(st.relationshipTableName), query)
+	q := st.applyRelationshipFilters(st.q().Table(st.relationshipTableName), query)
 
 	var count int64
 	if err := q.Count(&count); err != nil {

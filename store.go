@@ -3,10 +3,12 @@ package entitystore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"os"
 
 	"github.com/dracory/neat"
+	"github.com/dracory/neat/contracts/database/orm"
 	contractsschema "github.com/dracory/neat/contracts/database/schema"
 )
 
@@ -26,9 +28,33 @@ type storeImplementation struct {
 	entityTaxonomyTableName    string
 	taxonomiesEnabled          bool
 	db                         *neat.Database
+	txq                        orm.Query // non-nil inside Transaction: all statements route to the bound tx
 	automigrateEnabled         bool
 	debugEnabled               bool
 	logger                     *slog.Logger
+}
+
+// q returns the query root for store statements: the bound transaction
+// query when inside Transaction, otherwise a fresh query on the database.
+func (st *storeImplementation) q() orm.Query {
+	if st.txq != nil {
+		return st.txq
+	}
+	return st.db.Query()
+}
+
+// Transaction runs txFunc with a store whose statements all execute inside
+// a single database transaction; the transaction rolls back if txFunc
+// returns an error. Nested Transaction calls are rejected.
+func (st *storeImplementation) Transaction(ctx context.Context, txFunc func(StoreInterface) error) error {
+	if st.txq != nil {
+		return errors.New("nested transactions are not supported")
+	}
+	return st.db.Transaction(func(tx orm.Query) error {
+		txStore := *st
+		txStore.txq = tx
+		return txFunc(&txStore)
+	})
 }
 
 // StoreOption options for the vault store

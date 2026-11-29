@@ -691,4 +691,9 @@ type StoreInterface interface {
 	GetTaxonomyTermTrashTableName() string
 	// GetEntityTaxonomyTableName returns the configured entity-taxonomy assignments table name
 	GetEntityTaxonomyTableName() string
+
+	// Transaction runs txFunc with a store whose statements all execute inside
+	// a single database transaction; the transaction rolls back if txFunc
+	// returns an error. Nested Transaction calls are rejected.
+	Transaction(ctx context.Context, txFunc func(StoreInterface) error) error
 }

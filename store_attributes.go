@@ -56,7 +56,7 @@ func (st *storeImplementation) AttributeCreate(ctx context.Context, attribute At
 		log.Println("AttributeCreate:", row)
 	}
 
-	return st.db.Query().Table(st.attributeTableName).Create(row)
+	return st.q().Table(st.attributeTableName).Create(row)
 }
 
 // AttributeUpdate persists changes to an existing attribute record
@@ -86,7 +86,7 @@ func (st *storeImplementation) AttributeUpdate(ctx context.Context, attribute At
 		log.Println("AttributeUpdate:", row)
 	}
 
-	_, err := st.db.Query().Table(st.attributeTableName).Where(COLUMN_ID+" = ?", attribute.ID()).Update(row)
+	_, err := st.q().Table(st.attributeTableName).Where(COLUMN_ID+" = ?", attribute.ID()).Update(row)
 	return err
 }
 
@@ -98,7 +98,7 @@ func (st *storeImplementation) AttributeCompareAndSwap(ctx context.Context, enti
 		return false, err
 	}
 
-	res, err := st.db.Query().Table(st.attributeTableName).
+	res, err := st.q().Table(st.attributeTableName).
 		Where(COLUMN_ENTITY_ID+" = ? AND "+COLUMN_ATTRIBUTE_KEY+" = ? AND "+COLUMN_ATTRIBUTE_VALUE+" = ?", entityID, attributeKey, expectedValue).
 		Update(map[string]any{
 			COLUMN_ATTRIBUTE_VALUE: newValue,
@@ -113,13 +113,13 @@ func (st *storeImplementation) AttributeCompareAndSwap(ctx context.Context, enti
 
 // AttributeDelete permanently removes an attribute record by ID
 func (st *storeImplementation) AttributeDelete(ctx context.Context, id string) error {
-	_, err := st.db.Query().Table(st.attributeTableName).Where(COLUMN_ID+" = ?", id).Delete()
+	_, err := st.q().Table(st.attributeTableName).Where(COLUMN_ID+" = ?", id).Delete()
 	return err
 }
 
 // AttributesDeleteByEntityID permanently removes all attributes for a given entity
 func (st *storeImplementation) AttributesDeleteByEntityID(ctx context.Context, entityID string) error {
-	_, err := st.db.Query().Table(st.attributeTableName).Where(COLUMN_ENTITY_ID+" = ?", entityID).Delete()
+	_, err := st.q().Table(st.attributeTableName).Where(COLUMN_ENTITY_ID+" = ?", entityID).Delete()
 	return err
 }
 
@@ -263,7 +263,7 @@ func (st *storeImplementation) AttributeList(ctx context.Context, query Attribut
 		return nil, err
 	}
 
-	q := st.db.Query().Table(st.attributeTableName)
+	q := st.q().Table(st.attributeTableName)
 
 	// Join entities table when filtering by EntityType or EntityHandle
 	// (WP wp_postmeta JOIN wp_posts ON post_id = id pattern)
@@ -348,7 +348,7 @@ func (st *storeImplementation) AttributeCount(ctx context.Context, query Attribu
 		return 0, err
 	}
 
-	q := st.db.Query().Table(st.attributeTableName)
+	q := st.q().Table(st.attributeTableName)
 
 	hasJoin := query.GetEntityType() != "" || query.GetEntityHandle() != ""
 
@@ -406,7 +406,7 @@ func (st *storeImplementation) AttributeGroupBy(ctx context.Context, query Attri
 		expr = valueCol + " AS \"result\""
 	}
 
-	q := st.db.Query().Table(st.attributeTableName).
+	q := st.q().Table(st.attributeTableName).
 		Select(valueCol + ", " + expr).
 		Group(valueCol)
 
@@ -523,45 +523,54 @@ func (st *storeImplementation) AttributesSet(ctx context.Context, entityID strin
 		return err
 	}
 
+	// Inside an outer Transaction the bound tx is used directly — the
+	// enclosing transaction provides the atomicity.
+	if st.txq != nil {
+		return st.attributesSetInTx(st.q(), entityID, attributes)
+	}
 	return st.db.Transaction(func(tx orm.Query) error {
-		for key, value := range attributes {
-			if key == "" {
-				return errors.New("attribute key cannot be empty")
-			}
+		return st.attributesSetInTx(tx, entityID, attributes)
+	})
+}
 
-			// Statements on tx are isolated per execution — neat resets the
-			// builder's statement state after each terminal op (v0.58.0), so
-			// this loop's wheres cannot leak into the next key's statement.
-			var rows []attributeRow
-			err := tx.Table(st.attributeTableName).
-				Where(COLUMN_ENTITY_ID+" = ?", entityID).
-				Where(COLUMN_ATTRIBUTE_KEY+" = ?", key).
-				Limit(1).
-				Get(&rows)
+func (st *storeImplementation) attributesSetInTx(tx orm.Query, entityID string, attributes map[string]string) error {
+	for key, value := range attributes {
+		if key == "" {
+			return errors.New("attribute key cannot be empty")
+		}
+
+		// Statements on tx are isolated per execution — neat resets the
+		// builder's statement state after each terminal op (v0.58.0), so
+		// this loop's wheres cannot leak into the next key's statement.
+		var rows []attributeRow
+		err := tx.Table(st.attributeTableName).
+			Where(COLUMN_ENTITY_ID+" = ?", entityID).
+			Where(COLUMN_ATTRIBUTE_KEY+" = ?", key).
+			Limit(1).
+			Get(&rows)
+		if err != nil {
+			return err
+		}
+
+		now := carbon.Now(carbon.UTC).ToDateTimeString(carbon.UTC)
+
+		if len(rows) > 0 {
+			_, err := tx.Table(st.attributeTableName).
+				Where(COLUMN_ID+" = ?", rows[0].ID).
+				Update(map[string]any{
+					COLUMN_ATTRIBUTE_VALUE: value,
+					COLUMN_UPDATED_AT:      now,
+				})
 			if err != nil {
 				return err
 			}
-
-			now := carbon.Now(carbon.UTC).ToDateTimeString(carbon.UTC)
-
-			if len(rows) > 0 {
-				_, err := tx.Table(st.attributeTableName).
-					Where(COLUMN_ID+" = ?", rows[0].ID).
-					Update(map[string]any{
-						COLUMN_ATTRIBUTE_VALUE: value,
-						COLUMN_UPDATED_AT:      now,
-					})
-				if err != nil {
-					return err
-				}
-			} else {
-				if err := st.attributeInsertWithFallback(tx, entityID, key, value, now); err != nil {
-					return err
-				}
+		} else {
+			if err := st.attributeInsertWithFallback(tx, entityID, key, value, now); err != nil {
+				return err
 			}
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func (st *storeImplementation) attributeInsertWithFallback(tx orm.Query, entityID, key, value, now string) error {

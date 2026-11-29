@@ -21,7 +21,7 @@ func (st *storeImplementation) AttributeTrash(ctx context.Context, id string, de
 		row[k] = v
 	}
 
-	if err := st.db.Query().Table(st.attributeTrashTableName).Create(row); err != nil {
+	if err := st.q().Table(st.attributeTrashTableName).Create(row); err != nil {
 		return err
 	}
 
@@ -40,6 +40,6 @@ func (st *storeImplementation) AttributeRestore(ctx context.Context, id string) 
 		return err
 	}
 
-	_, err := st.db.Query().Table(st.attributeTrashTableName).Where(COLUMN_ID+" = ?", id).Delete()
+	_, err := st.q().Table(st.attributeTrashTableName).Where(COLUMN_ID+" = ?", id).Delete()
 	return err
 }

@@ -75,7 +75,7 @@ func (st *storeImplementation) TaxonomyTrash(ctx context.Context, taxonomyID str
 		log.Println("TaxonomyTrash insert:", row)
 	}
 
-	if err := st.db.Query().Table(st.taxonomyTrashTableName).Create(row); err != nil {
+	if err := st.q().Table(st.taxonomyTrashTableName).Create(row); err != nil {
 		return false, err
 	}
 
@@ -114,7 +114,7 @@ func (st *storeImplementation) TaxonomyRestore(ctx context.Context, taxonomyID s
 		return false, err
 	}
 
-	result, err := st.db.Query().Table(st.taxonomyTrashTableName).Where(COLUMN_ID+" = ?", taxonomyID).Delete()
+	result, err := st.q().Table(st.taxonomyTrashTableName).Where(COLUMN_ID+" = ?", taxonomyID).Delete()
 	if err != nil {
 		return false, err
 	}
@@ -136,7 +136,7 @@ func (st *storeImplementation) TaxonomyTrashList(ctx context.Context, query Taxo
 		return nil, err
 	}
 
-	q := st.applyTaxonomyFilters(st.db.Query().Table(st.taxonomyTrashTableName), query)
+	q := st.applyTaxonomyFilters(st.q().Table(st.taxonomyTrashTableName), query)
 
 	sortByColumn := COLUMN_DELETED_AT
 	sortOrder := "desc"

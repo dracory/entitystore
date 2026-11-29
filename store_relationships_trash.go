@@ -51,7 +51,7 @@ func (st *storeImplementation) RelationshipTrash(ctx context.Context, relationsh
 	trash.SetDeletedAt(carbon.Now(carbon.UTC).ToDateTimeString(carbon.UTC))
 	trash.SetDeletedBy(deletedBy)
 
-	return true, st.db.Query().Transaction(func(tx orm.Query) error {
+	return true, st.q().Transaction(func(tx orm.Query) error {
 		trashRow := map[string]any{}
 		for k, v := range trash.Data() {
 			trashRow[k] = v
@@ -100,7 +100,7 @@ func (st *storeImplementation) RelationshipRestore(ctx context.Context, relation
 	rel.SetMetadata(trash.GetMetadata())
 	rel.SetCreatedAt(trash.GetCreatedAt())
 
-	return true, st.db.Query().Transaction(func(tx orm.Query) error {
+	return true, st.q().Transaction(func(tx orm.Query) error {
 		relRow := map[string]any{}
 		for k, v := range rel.Data() {
 			relRow[k] = v
@@ -129,7 +129,7 @@ func (st *storeImplementation) RelationshipTrashList(ctx context.Context, query 
 		return nil, err
 	}
 
-	q := st.applyRelationshipFilters(st.db.Query().Table(st.relationshipTrashTableName), query)
+	q := st.applyRelationshipFilters(st.q().Table(st.relationshipTrashTableName), query)
 
 	sortByColumn := COLUMN_DELETED_AT
 	sortOrder := "desc"

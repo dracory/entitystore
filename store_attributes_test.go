@@ -803,3 +803,64 @@ func TestStoreAttributeCompareAndSwap(t *testing.T) {
 		t.Fatal("Expected swapped=false for missing attribute")
 	}
 }
+
+func TestStoreTransaction(t *testing.T) {
+	db := InitDB("store_tx_test")
+
+	store, err := NewStore(NewStoreOptions{
+		DB:                 db,
+		EntityTableName:    "tx_entity",
+		AttributeTableName: "tx_attribute",
+		AutomigrateEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+
+	// Commit path: writes inside fn persist after return
+	err = store.Transaction(ctx, func(txStore StoreInterface) error {
+		if err := txStore.AttributeSetString(ctx, "tx-entity", "k1", "v1"); err != nil {
+			return err
+		}
+		return txStore.AttributeSetString(ctx, "tx-entity", "k2", "v2")
+	})
+	if err != nil {
+		t.Fatal("Transaction failed:", err)
+	}
+	if v, exists, _ := store.AttributeGetString(ctx, "tx-entity", "k1"); !exists || v != "v1" {
+		t.Fatalf("k1 not committed: exists=%v v=%q", exists, v)
+	}
+	if v, exists, _ := store.AttributeGetString(ctx, "tx-entity", "k2"); !exists || v != "v2" {
+		t.Fatalf("k2 not committed: exists=%v v=%q", exists, v)
+	}
+
+	// Rollback path: error inside fn undoes all writes
+	err = store.Transaction(ctx, func(txStore StoreInterface) error {
+		if err := txStore.AttributeSetString(ctx, "tx-entity", "k1", "changed"); err != nil {
+			return err
+		}
+		if err := txStore.AttributeSetString(ctx, "tx-entity", "k3", "v3"); err != nil {
+			return err
+		}
+		return errors.New("abort")
+	})
+	if err == nil {
+		t.Fatal("expected Transaction to return the abort error")
+	}
+	if v, _, _ := store.AttributeGetString(ctx, "tx-entity", "k1"); v != "v1" {
+		t.Fatalf("k1 not rolled back: %q", v)
+	}
+	if _, exists, _ := store.AttributeGetString(ctx, "tx-entity", "k3"); exists {
+		t.Fatal("k3 persisted despite rollback")
+	}
+
+	// Nested transaction rejected
+	err = store.Transaction(ctx, func(txStore StoreInterface) error {
+		return txStore.Transaction(ctx, func(StoreInterface) error { return nil })
+	})
+	if err == nil {
+		t.Fatal("expected nested Transaction to be rejected")
+	}
+}

@@ -73,7 +73,7 @@ func (st *storeImplementation) TaxonomyTermCreate(ctx context.Context, term Taxo
 		log.Println("TaxonomyTermCreate:", row)
 	}
 
-	return st.db.Query().Table(st.taxonomyTermTableName).Create(row)
+	return st.q().Table(st.taxonomyTermTableName).Create(row)
 }
 
 // TaxonomyTermCreateByOptions creates a taxonomy term using the provided options
@@ -115,7 +115,7 @@ func (st *storeImplementation) TaxonomyTermDelete(ctx context.Context, termID st
 		return false, errors.New("cannot delete taxonomy term: it has associated entity assignments")
 	}
 
-	result, err := st.db.Query().Table(st.taxonomyTermTableName).Where(COLUMN_ID+" = ?", termID).Delete()
+	result, err := st.q().Table(st.taxonomyTermTableName).Where(COLUMN_ID+" = ?", termID).Delete()
 	if err != nil {
 		return false, err
 	}
@@ -222,7 +222,7 @@ func (st *storeImplementation) TaxonomyTermList(ctx context.Context, query Taxon
 		return nil, err
 	}
 
-	q := st.applyTaxonomyTermFilters(st.db.Query().Table(st.taxonomyTermTableName), query)
+	q := st.applyTaxonomyTermFilters(st.q().Table(st.taxonomyTermTableName), query)
 
 	sortByColumn := COLUMN_SORT_ORDER
 	sortOrder := "asc"
@@ -281,7 +281,7 @@ func (st *storeImplementation) TaxonomyTermCount(ctx context.Context, query Taxo
 		return 0, err
 	}
 
-	q := st.applyTaxonomyTermFilters(st.db.Query().Table(st.taxonomyTermTableName), query)
+	q := st.applyTaxonomyTermFilters(st.q().Table(st.taxonomyTermTableName), query)
 
 	var count int64
 	if err := q.Count(&count); err != nil {
@@ -335,6 +335,6 @@ func (st *storeImplementation) TaxonomyTermUpdate(ctx context.Context, term Taxo
 		log.Println("TaxonomyTermUpdate:", row)
 	}
 
-	_, err := st.db.Query().Table(st.taxonomyTermTableName).Where(COLUMN_ID+" = ?", term.ID()).Update(row)
+	_, err := st.q().Table(st.taxonomyTermTableName).Where(COLUMN_ID+" = ?", term.ID()).Update(row)
 	return err
 }

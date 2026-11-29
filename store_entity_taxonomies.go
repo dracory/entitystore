@@ -92,7 +92,7 @@ func (st *storeImplementation) EntityTaxonomyAssign(ctx context.Context, entityI
 		log.Println("EntityTaxonomyAssign:", row)
 	}
 
-	return st.db.Query().Table(st.entityTaxonomyTableName).Create(row)
+	return st.q().Table(st.entityTaxonomyTableName).Create(row)
 }
 
 // EntityTaxonomyRemove removes an entity from a taxonomy term
@@ -105,7 +105,7 @@ func (st *storeImplementation) EntityTaxonomyRemove(ctx context.Context, entityI
 		return errors.New("entity ID, taxonomy ID, and term ID are all required")
 	}
 
-	_, err := st.db.Query().Table(st.entityTaxonomyTableName).Where(COLUMN_ENTITY_ID+" = ? AND "+COLUMN_TAXONOMY_ID+" = ? AND "+COLUMN_TERM_ID+" = ?", entityID, taxonomyID, termID).Delete()
+	_, err := st.q().Table(st.entityTaxonomyTableName).Where(COLUMN_ENTITY_ID+" = ? AND "+COLUMN_TAXONOMY_ID+" = ? AND "+COLUMN_TERM_ID+" = ?", entityID, taxonomyID, termID).Delete()
 	return err
 }
 
@@ -164,7 +164,7 @@ func (st *storeImplementation) EntityTaxonomyList(ctx context.Context, query Ent
 		return nil, err
 	}
 
-	q := st.applyEntityTaxonomyFilters(st.db.Query().Table(st.entityTaxonomyTableName), query)
+	q := st.applyEntityTaxonomyFilters(st.q().Table(st.entityTaxonomyTableName), query)
 
 	sortByColumn := COLUMN_CREATED_AT
 	sortOrder := "desc"
@@ -220,7 +220,7 @@ func (st *storeImplementation) EntityTaxonomyCount(ctx context.Context, query En
 		return 0, err
 	}
 
-	q := st.applyEntityTaxonomyFilters(st.db.Query().Table(st.entityTaxonomyTableName), query)
+	q := st.applyEntityTaxonomyFilters(st.q().Table(st.entityTaxonomyTableName), query)
 
 	var count int64
 	if err := q.Count(&count); err != nil {

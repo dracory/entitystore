@@ -50,7 +50,7 @@ func (st *storeImplementation) EntityCreate(ctx context.Context, entity EntityIn
 		log.Println("EntityCreate:", row)
 	}
 
-	return st.db.Query().Table(st.entityTableName).Create(row)
+	return st.q().Table(st.entityTableName).Create(row)
 }
 
 // EntityUpdate persists changes to an existing entity record
@@ -77,7 +77,7 @@ func (st *storeImplementation) EntityUpdate(ctx context.Context, entity EntityIn
 		log.Println("EntityUpdate:", row)
 	}
 
-	_, err := st.db.Query().Table(st.entityTableName).Where(COLUMN_ID+" = ?", entity.ID()).Update(row)
+	_, err := st.q().Table(st.entityTableName).Where(COLUMN_ID+" = ?", entity.ID()).Update(row)
 	return err
 }
 
@@ -87,7 +87,7 @@ func (st *storeImplementation) EntityDelete(ctx context.Context, id string) (boo
 		return false, err
 	}
 
-	result, err := st.db.Query().Table(st.entityTableName).Where(COLUMN_ID+" = ?", id).Delete()
+	result, err := st.q().Table(st.entityTableName).Where(COLUMN_ID+" = ?", id).Delete()
 	if err != nil {
 		return false, err
 	}
@@ -182,7 +182,7 @@ func (st *storeImplementation) EntityList(ctx context.Context, query EntityQuery
 		return nil, err
 	}
 
-	q := st.applyEntityFilters(st.db.Query().Table(st.entityTableName), query)
+	q := st.applyEntityFilters(st.q().Table(st.entityTableName), query)
 
 	sortByColumn := COLUMN_ID
 	sortOrder := "asc"
@@ -242,7 +242,7 @@ func (st *storeImplementation) prefetchEntityAttributes(ctx context.Context, ent
 		byID[e.ID()] = e
 	}
 
-	sel := st.db.Query().Table(st.attributeTableName).
+	sel := st.q().Table(st.attributeTableName).
 		Select(COLUMN_ENTITY_ID, COLUMN_ATTRIBUTE_KEY, COLUMN_ATTRIBUTE_VALUE).
 		WhereIn(COLUMN_ENTITY_ID, ids)
 	if len(attributeKeys) > 0 {
@@ -276,7 +276,7 @@ func (st *storeImplementation) EntityCount(ctx context.Context, query EntityQuer
 		return 0, err
 	}
 
-	q := st.applyEntityFilters(st.db.Query().Table(st.entityTableName), query)
+	q := st.applyEntityFilters(st.q().Table(st.entityTableName), query)
 
 	var count int64
 	if err := q.Count(&count); err != nil {
@@ -307,7 +307,7 @@ func (st *storeImplementation) EntityFindByAttribute(ctx context.Context, entity
 // Uses a single JOIN query to avoid the N+1 pattern of loading all entities then
 // calling AttributeFind for each one.
 func (st *storeImplementation) EntityListByAttribute(ctx context.Context, entityType string, attributeKey string, attributeValue string) ([]EntityInterface, error) {
-	q := st.db.Query().Table(st.entityTableName).
+	q := st.q().Table(st.entityTableName).
 		Join(st.attributeTableName+" ON "+st.attributeTableName+"."+COLUMN_ENTITY_ID+" = "+st.entityTableName+"."+COLUMN_ID).
 		Where(st.entityTableName+"."+COLUMN_ENTITY_TYPE+" = ?", entityType).
 		Where(st.attributeTableName+"."+COLUMN_ATTRIBUTE_KEY+" = ?", attributeKey).

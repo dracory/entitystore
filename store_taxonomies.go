@@ -66,7 +66,7 @@ func (st *storeImplementation) TaxonomyCreate(ctx context.Context, taxonomy Taxo
 		log.Println("TaxonomyCreate:", row)
 	}
 
-	return st.db.Query().Table(st.taxonomyTableName).Create(row)
+	return st.q().Table(st.taxonomyTableName).Create(row)
 }
 
 // TaxonomyCreateByOptions creates a taxonomy using the provided options
@@ -117,7 +117,7 @@ func (st *storeImplementation) TaxonomyDelete(ctx context.Context, taxonomyID st
 		return false, errors.New("cannot delete taxonomy: it has associated entity assignments")
 	}
 
-	result, err := st.db.Query().Table(st.taxonomyTableName).Where(COLUMN_ID+" = ?", taxonomyID).Delete()
+	result, err := st.q().Table(st.taxonomyTableName).Where(COLUMN_ID+" = ?", taxonomyID).Delete()
 	if err != nil {
 		return false, err
 	}
@@ -219,7 +219,7 @@ func (st *storeImplementation) TaxonomyList(ctx context.Context, query TaxonomyQ
 		return nil, err
 	}
 
-	q := st.applyTaxonomyFilters(st.db.Query().Table(st.taxonomyTableName), query)
+	q := st.applyTaxonomyFilters(st.q().Table(st.taxonomyTableName), query)
 
 	sortByColumn := COLUMN_NAME
 	sortOrder := "asc"
@@ -278,7 +278,7 @@ func (st *storeImplementation) TaxonomyCount(ctx context.Context, query Taxonomy
 		return 0, err
 	}
 
-	q := st.applyTaxonomyFilters(st.db.Query().Table(st.taxonomyTableName), query)
+	q := st.applyTaxonomyFilters(st.q().Table(st.taxonomyTableName), query)
 
 	var count int64
 	if err := q.Count(&count); err != nil {
@@ -329,6 +329,6 @@ func (st *storeImplementation) TaxonomyUpdate(ctx context.Context, taxonomy Taxo
 		log.Println("TaxonomyUpdate:", row)
 	}
 
-	_, err := st.db.Query().Table(st.taxonomyTableName).Where(COLUMN_ID+" = ?", taxonomy.ID()).Update(row)
+	_, err := st.q().Table(st.taxonomyTableName).Where(COLUMN_ID+" = ?", taxonomy.ID()).Update(row)
 	return err
 }

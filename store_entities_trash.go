@@ -36,7 +36,7 @@ func (st *storeImplementation) EntityTrash(ctx context.Context, id string) (bool
 		row[k] = v
 	}
 
-	if err := st.db.Query().Table(st.entityTrashTableName).Create(row); err != nil {
+	if err := st.q().Table(st.entityTrashTableName).Create(row); err != nil {
 		return false, err
 	}
 
@@ -56,7 +56,7 @@ func (st *storeImplementation) EntityTrash(ctx context.Context, id string) (bool
 			attrRow[k] = v
 		}
 
-		if err := st.db.Query().Table(st.attributeTrashTableName).Create(attrRow); err != nil {
+		if err := st.q().Table(st.attributeTrashTableName).Create(attrRow); err != nil {
 			return false, err
 		}
 	}
@@ -83,6 +83,6 @@ func (st *storeImplementation) EntityRestore(ctx context.Context, id string) err
 		return err
 	}
 
-	_, err := st.db.Query().Table(st.entityTrashTableName).Where(COLUMN_ID+" = ?", id).Delete()
+	_, err := st.q().Table(st.entityTrashTableName).Where(COLUMN_ID+" = ?", id).Delete()
 	return err
 }
