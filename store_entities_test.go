@@ -281,3 +281,48 @@ func TestStoreEntityListByAttributeJoin(t *testing.T) {
 		t.Fatalf("Expected 0 products with color=green, got %d", len(resultsNone))
 	}
 }
+
+// TestStoreEntityListByAttributePrefetchesAttributes ensures the JOIN lookup
+// batch-loads each entity's attributes (GetTempKey) so callers don't fall
+// back to one attribute query per entity — the N+1 that made remote MySQL
+// workflow loads take ~30s.
+func TestStoreEntityListByAttributePrefetchesAttributes(t *testing.T) {
+	db := InitDB("entity_list_by_attr_prefetch_test")
+
+	store, err := NewStore(NewStoreOptions{
+		DB:                 db,
+		EntityTableName:    "prefetch_entity",
+		AttributeTableName: "prefetch_attribute",
+		AutomigrateEnabled: true,
+	})
+	if err != nil {
+		t.Fatal("NewStore failed:", err)
+	}
+
+	ctx := context.Background()
+
+	entity, err := store.EntityCreateWithType(ctx, "product")
+	if err != nil {
+		t.Fatal("EntityCreateWithType failed:", err)
+	}
+	if err := store.AttributeSetString(ctx, entity.ID(), "color", "red"); err != nil {
+		t.Fatal("AttributeSetString failed:", err)
+	}
+	if err := store.AttributeSetString(ctx, entity.ID(), "name", "Widget"); err != nil {
+		t.Fatal("AttributeSetString failed:", err)
+	}
+
+	results, err := store.EntityListByAttribute(ctx, "product", "color", "red")
+	if err != nil {
+		t.Fatal("EntityListByAttribute failed:", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("Expected 1 result, got %d", len(results))
+	}
+	if got := results[0].GetTempKey("name"); got != "Widget" {
+		t.Fatalf("Expected prefetched attribute name='Widget', got %q", got)
+	}
+	if got := results[0].GetTempKey("color"); got != "red" {
+		t.Fatalf("Expected prefetched attribute color='red', got %q", got)
+	}
+}

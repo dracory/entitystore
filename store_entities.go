@@ -338,6 +338,15 @@ func (st *storeImplementation) EntityListByAttribute(ctx context.Context, entity
 		}))
 	}
 
+	// Batch-prefetch all attributes for the matched entities — callers of
+	// this lookup almost always need the full attribute set, and loading
+	// them per entity would reintroduce the N+1 the JOIN was meant to avoid.
+	if len(list) > 0 {
+		if err := st.prefetchEntityAttributes(ctx, list, nil); err != nil {
+			return nil, err
+		}
+	}
+
 	return list, nil
 }
 
