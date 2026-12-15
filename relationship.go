@@ -32,7 +32,7 @@ func NewRelationship() RelationshipInterface {
 // Used internally when hydrating relationships from database results
 func NewRelationshipFromExistingData(data map[string]string) RelationshipInterface {
 	o := &relationshipImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 

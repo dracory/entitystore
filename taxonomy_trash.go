@@ -33,7 +33,7 @@ func NewTaxonomyTrash() TaxonomyTrashInterface {
 // Used internally when hydrating trashed taxonomies from database results
 func NewTaxonomyTrashFromExistingData(data map[string]string) TaxonomyTrashInterface {
 	o := &taxonomyTrashImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 

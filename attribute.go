@@ -38,7 +38,7 @@ func NewAttribute() AttributeInterface {
 // Used internally when hydrating attributes from database results
 func NewAttributeFromExistingData(data map[string]string) AttributeInterface {
 	o := &attributeImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 

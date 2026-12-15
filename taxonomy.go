@@ -38,7 +38,7 @@ func NewTaxonomy() TaxonomyInterface {
 // NewTaxonomyFromExistingData creates a taxonomy from a raw data map (e.g. from DB rows)
 func NewTaxonomyFromExistingData(data map[string]string) TaxonomyInterface {
 	o := &taxonomyImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 

@@ -33,7 +33,7 @@ func NewRelationshipTrash() RelationshipTrashInterface {
 // Used internally when hydrating trashed relationships from database results
 func NewRelationshipTrashFromExistingData(data map[string]string) RelationshipTrashInterface {
 	o := &relationshipTrashImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 

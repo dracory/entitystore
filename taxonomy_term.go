@@ -40,7 +40,7 @@ func NewTaxonomyTerm() TaxonomyTermInterface {
 // Used internally when hydrating taxonomy terms from database results
 func NewTaxonomyTermFromExistingData(data map[string]string) TaxonomyTermInterface {
 	o := &taxonomyTermImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 

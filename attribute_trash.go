@@ -39,7 +39,7 @@ func NewAttributeTrash() AttributeTrashInterface {
 // Used internally when hydrating trashed attributes from database results
 func NewAttributeTrashFromExistingData(data map[string]string) AttributeTrashInterface {
 	o := &attributeTrashImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 

@@ -36,7 +36,7 @@ func NewEntityTaxonomy() EntityTaxonomyInterface {
 // Used internally when hydrating entity-taxonomy assignments from database results
 func NewEntityTaxonomyFromExistingData(data map[string]string) EntityTaxonomyInterface {
 	o := &entityTaxonomyImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 

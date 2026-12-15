@@ -36,7 +36,7 @@ func NewEntity() EntityInterface {
 // Used internally when hydrating entities from database results
 func NewEntityFromExistingData(data map[string]string) EntityInterface {
 	o := &entityImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 

@@ -38,7 +38,7 @@ func NewEntityTrash() EntityTrashInterface {
 // Used internally when hydrating trashed entities from database results
 func NewEntityTrashFromExistingData(data map[string]string) EntityTrashInterface {
 	o := &entityTrashImplementation{}
-	o.Hydrate(data)
+	o.Hydrate(normalizeDateTimeColumns(data))
 	return o
 }
 
