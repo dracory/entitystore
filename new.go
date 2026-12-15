@@ -111,5 +111,11 @@ func NewStore(opts NewStoreOptions) (StoreInterface, error) {
 		}
 	}
 
+	// Propagate the option to the query layer: without this, neat keeps
+	// sanitizing every SQL error to "database operation failed" while
+	// the store's own debug flag still prints rows — diagnostics that
+	// can never name the failing statement.
+	store.EnableDebug(opts.DebugEnabled)
+
 	return store, nil
 }
