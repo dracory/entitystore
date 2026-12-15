@@ -1,0 +1,13 @@
+# Normalize line endings to LF in the repository. Go sources, modules
+# files and docs must be LF; CRLF churn on Windows checkouts was making
+# every file appear modified.
+* text=auto eol=lf
+
+# Binary assets — never normalize
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.gz binary
