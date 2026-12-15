@@ -326,3 +326,62 @@ func TestStoreEntityListByAttributePrefetchesAttributes(t *testing.T) {
 		t.Fatalf("Expected prefetched attribute color='red', got %q", got)
 	}
 }
+
+// TestStoreEntityUpdateIgnoresTempKeys ensures EntityUpdate only writes
+// the entity table's fixed columns. Entities hydrated with prefetched
+// attributes carry those keys via SetTempKey in the same data map —
+// persisting Data() verbatim used to emit "no such column" errors.
+func TestStoreEntityUpdateIgnoresTempKeys(t *testing.T) {
+	db := InitDB("entity_update_tempkeys_test")
+
+	store, err := NewStore(NewStoreOptions{
+		DB:                 db,
+		EntityTableName:    "tempkey_entity",
+		AttributeTableName: "tempkey_attribute",
+		AutomigrateEnabled: true,
+	})
+	if err != nil {
+		t.Fatal("NewStore failed:", err)
+	}
+
+	ctx := context.Background()
+
+	entity, err := store.EntityCreateWithType(ctx, "product")
+	if err != nil {
+		t.Fatal("EntityCreateWithType failed:", err)
+	}
+	if err := store.AttributeSetString(ctx, entity.ID(), "color", "red"); err != nil {
+		t.Fatal("AttributeSetString failed:", err)
+	}
+
+	// Hydrate via the prefetched list path, then update the entity —
+	// the temp attribute keys must not leak into the UPDATE columns.
+	list, err := store.EntityList(ctx, EntityQuery().
+		WithEntityType("product").
+		WithPrefetchAttributes())
+	if err != nil {
+		t.Fatal("EntityList failed:", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("Expected 1 entity, got %d", len(list))
+	}
+	if got := list[0].GetTempKey("color"); got != "red" {
+		t.Fatalf("Expected prefetched color='red', got %q", got)
+	}
+
+	list[0].SetHandle("widget-1")
+	if err := store.EntityUpdate(ctx, list[0]); err != nil {
+		t.Fatal("EntityUpdate with temp keys failed:", err)
+	}
+
+	reloaded, err := store.EntityFindByID(ctx, entity.ID())
+	if err != nil {
+		t.Fatal("EntityFindByID failed:", err)
+	}
+	if reloaded.GetHandle() != "widget-1" {
+		t.Fatalf("Expected handle 'widget-1', got %q", reloaded.GetHandle())
+	}
+	if got := reloaded.GetTempKey("color"); got != "" {
+		t.Fatalf("Temp key leaked into persisted entity: %q", got)
+	}
+}

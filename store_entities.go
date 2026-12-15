@@ -41,10 +41,7 @@ func (st *storeImplementation) EntityCreate(ctx context.Context, entity EntityIn
 		entity.SetUpdatedAt(carbon.Now(carbon.UTC).ToDateTimeString(carbon.UTC))
 	}
 
-	row := map[string]any{}
-	for k, v := range entity.Data() {
-		row[k] = v
-	}
+	row := entityPersistedRow(entity.Data())
 
 	if st.GetDebug() {
 		log.Println("EntityCreate:", row)
@@ -68,10 +65,7 @@ func (st *storeImplementation) EntityUpdate(ctx context.Context, entity EntityIn
 
 	entity.SetUpdatedAt(carbon.Now(carbon.UTC).ToDateTimeString(carbon.UTC))
 
-	row := map[string]any{}
-	for k, v := range entity.Data() {
-		row[k] = v
-	}
+	row := entityPersistedRow(entity.Data())
 
 	if st.GetDebug() {
 		log.Println("EntityUpdate:", row)
@@ -79,6 +73,21 @@ func (st *storeImplementation) EntityUpdate(ctx context.Context, entity EntityIn
 
 	_, err := st.q().Table(st.entityTableName).Where(COLUMN_ID+" = ?", entity.ID()).Update(row)
 	return err
+}
+
+// entityPersistedRow projects an entity's data map onto the entity
+// table's fixed columns. Temp keys (SetTempKey — e.g. attributes
+// batch-prefetched by EntityList/EntityListByAttribute) live in the same
+// data map but are NOT columns; persisting them verbatim would emit
+// "no such column" errors on every dialect.
+func entityPersistedRow(data map[string]string) map[string]any {
+	row := make(map[string]any, 5)
+	for _, col := range []string{COLUMN_ID, COLUMN_ENTITY_TYPE, COLUMN_ENTITY_HANDLE, COLUMN_CREATED_AT, COLUMN_UPDATED_AT} {
+		if v, ok := data[col]; ok {
+			row[col] = v
+		}
+	}
+	return row
 }
 
 // EntityDelete permanently removes an entity record and its associated attributes by ID
