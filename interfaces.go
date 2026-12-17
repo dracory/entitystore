@@ -560,6 +560,15 @@ type StoreInterface interface {
 	// current value equals expectedValue; returns true when the swap applied.
 	// Implemented as a single conditional UPDATE — atomic on all dialects.
 	AttributeCompareAndSwap(ctx context.Context, entityID string, attributeKey string, expectedValue string, newValue string) (bool, error)
+	// AttributeDelete permanently removes an attribute record by ID
+	AttributeDelete(ctx context.Context, id string) error
+	// AttributesDeleteByEntityID permanently removes all attributes for a given entity
+	AttributesDeleteByEntityID(ctx context.Context, entityID string) error
+	// AttributeTrash soft-deletes an attribute by moving it to the trash table
+	AttributeTrash(ctx context.Context, id string, deletedBy string) error
+	// AttributeRestore restores a trashed attribute, preserving its original
+	// ID, entity ID, key, value, and creation timestamp
+	AttributeRestore(ctx context.Context, id string) error
 
 	// EntityAttributeList retrieves all attributes for a given entity
 	EntityAttributeList(ctx context.Context, entityID string) ([]AttributeInterface, error)
@@ -587,6 +596,9 @@ type StoreInterface interface {
 	EntityListByAttribute(ctx context.Context, entityType string, attributeKey string, attributeValue string) ([]EntityInterface, error)
 	// EntityTrash soft-deletes an entity by moving it to the trash table
 	EntityTrash(ctx context.Context, entityID string) (bool, error)
+	// EntityRestore restores a trashed entity and its attributes, preserving
+	// the original type, handle, and creation timestamps
+	EntityRestore(ctx context.Context, entityID string) error
 	// EntityUpdate updates an existing entity record
 	EntityUpdate(ctx context.Context, entity EntityInterface) error
 
