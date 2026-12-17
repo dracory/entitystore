@@ -1,0 +1,6 @@
+# Commits that only reformat or reline-ending files — excluded from git blame.
+# GitHub picks this file up automatically; locally use:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# d767690 rewrote store_attributes.go CRLF -> LF alongside the Transaction feature
+d767690fa048d7d8bb853fcc692182427d23d164
