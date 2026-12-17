@@ -385,3 +385,58 @@ func TestStoreEntityUpdateIgnoresTempKeys(t *testing.T) {
 		t.Fatalf("Temp key leaked into persisted entity: %q", got)
 	}
 }
+
+// TestStorePrefetchChunksLargeIDLists pins the IN-clause chunking: with more
+// entities than fit in one chunk, attributes must still be prefetched for
+// every entity — an unchunked query would hit the driver's bound-parameter
+// limit on large result sets, and a broken chunk loop would drop the tail.
+func TestStorePrefetchChunksLargeIDLists(t *testing.T) {
+	db := InitDB("prefetch_chunk_test")
+
+	store, err := NewStore(NewStoreOptions{
+		DB:                 db,
+		EntityTableName:    "chunk_entity",
+		AttributeTableName: "chunk_attribute",
+		AutomigrateEnabled: true,
+	})
+	if err != nil {
+		t.Fatal("NewStore failed:", err)
+	}
+
+	ctx := context.Background()
+
+	// 5 entities, chunk size forced to 2 -> exercises 3 chunks.
+	defer func() { prefetchIDChunkSize = 500 }()
+	prefetchIDChunkSize = 2
+
+	for i, handle := range []string{"a", "b", "c", "d", "e"} {
+		entity, err := store.EntityCreateWithType(ctx, "product")
+		if err != nil {
+			t.Fatal("EntityCreateWithType failed:", err)
+		}
+		entity.SetHandle(handle)
+		if err := store.EntityUpdate(ctx, entity); err != nil {
+			t.Fatal("EntityUpdate failed:", err)
+		}
+		if err := store.AttributeSetString(ctx, entity.ID(), "name", handle); err != nil {
+			t.Fatal("AttributeSetString failed:", err)
+		}
+		_ = i
+	}
+
+	list, err := store.EntityList(ctx, EntityQuery().
+		WithEntityType("product").
+		WithPrefetchAttributes())
+	if err != nil {
+		t.Fatal("EntityList failed:", err)
+	}
+	if len(list) != 5 {
+		t.Fatalf("Expected 5 entities, got %d", len(list))
+	}
+	for _, entity := range list {
+		want := entity.GetHandle()
+		if got := entity.GetTempKey("name"); got != want {
+			t.Errorf("Entity %q: expected prefetched name=%q, got %q", want, want, got)
+		}
+	}
+}

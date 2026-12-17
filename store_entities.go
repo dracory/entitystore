@@ -239,10 +239,17 @@ func (st *storeImplementation) EntityList(ctx context.Context, query EntityQuery
 	return list, nil
 }
 
-// prefetchEntityAttributes batch-loads attributes for all entities in a
-// single query and stores them as in-memory attributes (readable via
-// GetTempKey). An empty attributeKeys slice loads every attribute;
-// otherwise only the given keys are loaded.
+// prefetchIDChunkSize caps how many entity IDs go into a single IN clause.
+// Every driver limits bound parameters per statement (SQLite 999/32766,
+// MySQL 65535), so an unchunked prefetch fails on large result sets.
+// A variable, not a constant, so tests can exercise the multi-chunk path
+// with a handful of rows.
+var prefetchIDChunkSize = 500
+
+// prefetchEntityAttributes batch-loads attributes for all entities in
+// chunks and stores them as in-memory attributes (readable via GetTempKey).
+// An empty attributeKeys slice loads every attribute; otherwise only the
+// given keys are loaded.
 func (st *storeImplementation) prefetchEntityAttributes(ctx context.Context, entities []EntityInterface, attributeKeys []string) error {
 	ids := make([]any, 0, len(entities))
 	byID := make(map[string]EntityInterface, len(entities))
@@ -251,20 +258,30 @@ func (st *storeImplementation) prefetchEntityAttributes(ctx context.Context, ent
 		byID[e.ID()] = e
 	}
 
-	sel := st.q().Table(st.attributeTableName).
-		Select(COLUMN_ENTITY_ID, COLUMN_ATTRIBUTE_KEY, COLUMN_ATTRIBUTE_VALUE).
-		WhereIn(COLUMN_ENTITY_ID, ids)
+	var keys []any
 	if len(attributeKeys) > 0 {
-		keys := make([]any, 0, len(attributeKeys))
+		keys = make([]any, 0, len(attributeKeys))
 		for _, k := range attributeKeys {
 			keys = append(keys, k)
 		}
-		sel = sel.WhereIn(COLUMN_ATTRIBUTE_KEY, keys)
 	}
 
 	var attrRows []attributeRow
-	if err := sel.Get(&attrRows); err != nil {
-		return err
+	for start := 0; start < len(ids); start += prefetchIDChunkSize {
+		end := min(start+prefetchIDChunkSize, len(ids))
+
+		sel := st.q().Table(st.attributeTableName).
+			Select(COLUMN_ENTITY_ID, COLUMN_ATTRIBUTE_KEY, COLUMN_ATTRIBUTE_VALUE).
+			WhereIn(COLUMN_ENTITY_ID, ids[start:end])
+		if len(keys) > 0 {
+			sel = sel.WhereIn(COLUMN_ATTRIBUTE_KEY, keys)
+		}
+
+		var chunkRows []attributeRow
+		if err := sel.Get(&chunkRows); err != nil {
+			return err
+		}
+		attrRows = append(attrRows, chunkRows...)
 	}
 
 	for _, r := range attrRows {
