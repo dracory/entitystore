@@ -2,6 +2,7 @@ package entitystore
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -378,6 +379,9 @@ func TestStoreEntityUpdateIgnoresTempKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal("EntityFindByID failed:", err)
 	}
+	if reloaded == nil {
+		t.Fatal("Expected entity to exist after update")
+	}
 	if reloaded.GetHandle() != "widget-1" {
 		t.Fatalf("Expected handle 'widget-1', got %q", reloaded.GetHandle())
 	}
@@ -409,7 +413,7 @@ func TestStorePrefetchChunksLargeIDLists(t *testing.T) {
 	defer func() { prefetchIDChunkSize = 500 }()
 	prefetchIDChunkSize = 2
 
-	for i, handle := range []string{"a", "b", "c", "d", "e"} {
+	for _, handle := range []string{"a", "b", "c", "d", "e"} {
 		entity, err := store.EntityCreateWithType(ctx, "product")
 		if err != nil {
 			t.Fatal("EntityCreateWithType failed:", err)
@@ -421,8 +425,11 @@ func TestStorePrefetchChunksLargeIDLists(t *testing.T) {
 		if err := store.AttributeSetString(ctx, entity.ID(), "name", handle); err != nil {
 			t.Fatal("AttributeSetString failed:", err)
 		}
-		_ = i
 	}
+
+	queryLog := store.(*storeImplementation).db
+	queryLog.EnableQueryLog()
+	queryLog.FlushQueryLog()
 
 	list, err := store.EntityList(ctx, EntityQuery().
 		WithEntityType("product").
@@ -433,6 +440,24 @@ func TestStorePrefetchChunksLargeIDLists(t *testing.T) {
 	if len(list) != 5 {
 		t.Fatalf("Expected 5 entities, got %d", len(list))
 	}
+
+	// Result correctness alone cannot prove chunking, so count the prefetch
+	// statements: 5 IDs at chunk size 2 must produce exactly 3 IN-queries,
+	// each binding at most 2 IDs.
+	var prefetchQueries int
+	for _, q := range queryLog.GetQueryLog() {
+		if !strings.Contains(q.Query, "chunk_attribute") || !strings.Contains(q.Query, " IN ") {
+			continue
+		}
+		prefetchQueries++
+		if len(q.Bindings) > 2 {
+			t.Errorf("prefetch query bound %d IDs, want at most 2: %s", len(q.Bindings), q.Query)
+		}
+	}
+	if prefetchQueries != 3 {
+		t.Errorf("expected 3 chunked prefetch queries, got %d", prefetchQueries)
+	}
+
 	for _, entity := range list {
 		want := entity.GetHandle()
 		if got := entity.GetTempKey("name"); got != want {

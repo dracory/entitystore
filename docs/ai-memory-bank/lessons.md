@@ -344,3 +344,11 @@ Batch counterpart to `WithEntityID` for killing N+1 attribute loads (e.g. a hub 
 **Solution:** It now copies the map lazily, only when a value actually needs rewriting (the common already-canonical path allocates nothing).
 
 **Lesson:** Functions that transform a map for internal use must copy before writing; mutation of input maps is never part of an implicit contract.
+
+### 5. A Passing Test Is Not Proof of a Behavior
+
+**Problem:** `TestStorePrefetchChunksLargeIDLists` passed against the unchunked code. Chunking is invisible in the result set, so the assertions could not distinguish chunked from unchunked prefetching. A first "mutation" also passed, because it left the loop step unchanged and still ran three overlapping queries.
+
+**Solution:** The test now counts prefetch statements through neat's query log (`db.EnableQueryLog`, `GetQueryLog`) and asserts exactly 3 IN-queries with at most 2 bound IDs each. Verified red by mutating the loop step to a single query.
+
+**Lesson:** For any behavior invisible in results (batching, chunking, query count, transaction boundaries), assert on the observable side effect, and prove the test fails against a deliberately broken implementation before trusting it.
