@@ -23,16 +23,29 @@ var datetimeColumnKeys = []string{
 // "Incorrect datetime value"). Normalizing at hydration keeps every
 // entity/attribute object's timestamps canonical so updates round-trip
 // cleanly on every driver. Values already in canonical form — and empty
-// strings — pass through untouched.
+// strings — pass through untouched. The input map is never mutated: a copy
+// is made lazily, only when a value actually needs rewriting, so the common
+// already-canonical case allocates nothing.
 func normalizeDateTimeColumns(data map[string]string) map[string]string {
+	out := data
+	copied := false
 	for _, key := range datetimeColumnKeys {
 		value, ok := data[key]
 		if !ok || value == "" || !strings.Contains(value, "T") {
 			continue
 		}
-		if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
-			data[key] = parsed.UTC().Format(canonicalDateTimeLayout)
+		parsed, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			continue
 		}
+		if !copied {
+			out = make(map[string]string, len(data))
+			for k, v := range data {
+				out[k] = v
+			}
+			copied = true
+		}
+		out[key] = parsed.UTC().Format(canonicalDateTimeLayout)
 	}
-	return data
+	return out
 }

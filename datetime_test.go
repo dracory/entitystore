@@ -14,19 +14,19 @@ func TestNormalizeDateTimeColumns(t *testing.T) {
 		COLUMN_DELETED_AT: "",
 		"custom_key":      "2026-12-15T02:02:40Z", // not a datetime column — untouched
 	}
-	normalizeDateTimeColumns(data)
+	normalized := normalizeDateTimeColumns(data)
 
-	if got := data[COLUMN_CREATED_AT]; got != "2026-12-15 02:02:40" {
+	if got := normalized[COLUMN_CREATED_AT]; got != "2026-12-15 02:02:40" {
 		t.Errorf("created_at = %q, want canonical UTC", got)
 	}
 	// +02:00 offset is converted to UTC before formatting.
-	if got := data[COLUMN_UPDATED_AT]; got != "2026-12-15 00:02:41" {
+	if got := normalized[COLUMN_UPDATED_AT]; got != "2026-12-15 00:02:41" {
 		t.Errorf("updated_at = %q, want canonical UTC", got)
 	}
-	if got := data[COLUMN_DELETED_AT]; got != "" {
+	if got := normalized[COLUMN_DELETED_AT]; got != "" {
 		t.Errorf("deleted_at = %q, want empty", got)
 	}
-	if got := data["custom_key"]; got != "2026-12-15T02:02:40Z" {
+	if got := normalized["custom_key"]; got != "2026-12-15T02:02:40Z" {
 		t.Errorf("custom_key = %q, want untouched", got)
 	}
 }
@@ -52,5 +52,21 @@ func TestNewAttributeFromExistingData_NormalizesTimestamps(t *testing.T) {
 	})
 	if got := attr.GetCreatedAt(); got != "2026-12-15 02:02:40" {
 		t.Errorf("GetCreatedAt = %q, want canonical", got)
+	}
+}
+
+// TestNormalizeDateTimeColumnsDoesNotMutateInput ensures the caller's map is
+// never rewritten in place — constructors receive maps built from scan rows
+// that callers may reuse, and hidden mutation is a side effect nobody expects
+// from a hydration helper.
+func TestNormalizeDateTimeColumnsDoesNotMutateInput(t *testing.T) {
+	input := map[string]string{
+		COLUMN_ID:         "e1",
+		COLUMN_CREATED_AT: "2026-12-15T02:02:40Z",
+	}
+	_ = NewEntityFromExistingData(input)
+
+	if got := input[COLUMN_CREATED_AT]; got != "2026-12-15T02:02:40Z" {
+		t.Errorf("input map was mutated: created_at = %q, want original RFC3339 value", got)
 	}
 }
