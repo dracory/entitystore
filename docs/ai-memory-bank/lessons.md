@@ -310,3 +310,37 @@ The root cause was fixed upstream: neat's terminal ops (`Get`, `Create`, `Update
 ### AttributeQuery.WithEntityIDs (2026-10-31)
 
 Batch counterpart to `WithEntityID` for killing N+1 attribute loads (e.g. a hub page fetching attrs for ~95 guides). Implemented exactly like `ids`/`attributeKeys` slices: `entityIDs`/`hasEntityIDs` fields, `Get/Has/With` accessors, `Validate` rejects an explicitly-empty slice, `applyAttributeFilters` emits `WhereIn(entity_id, ...)`. When modifying query impl structs, do NOT lose the neighboring `With*` method bodies — an edit that removes a method breaks interface conformance everywhere it's asserted.
+
+## Trash/Restore Round-Trip Fixes (2026-12-17)
+
+### 1. Test Both Directions of a Round-Trip
+
+**Problem:** `EntityRestore` hardcoded `trash.SetType("unknown")` and never read the trash row, so restored entities lost their type, handle, and attributes. `AttributeTrash` was worse: it wrote a stub tombstone (`entity_id=""`, key `"unknown"`) and deleted the original — trashing an attribute was unrecoverable data loss. Every test was green because they only asserted the "delete" half (row gone from the live table); nothing ever read a tombstone back or performed a restore.
+
+**Solution:** Rewrote `AttributeTrash`/`AttributeRestore`/`EntityRestore` to read the source rows and copy every original column (ID, type/key/value, created_at) in both directions, all inside `st.q().Transaction` for atomicity. Restore of a missing trash entry is now an explicit error. Round-trip tests: `store_trash_restore_test.go`.
+
+**Lesson:** For any move/copy + delete pair (trash, archive, migrate), the test must read back the copied data — asserting the source disappeared is a test of `DELETE`, not of your feature.
+
+### 2. StoreInterface Drifted from the Implementation
+
+**Problem:** `EntityRestore`, `AttributeTrash`, `AttributeRestore`, `AttributeDelete`, and `AttributesDeleteByEntityID` existed on the implementation and in `docs/api-reference.md` but not on `StoreInterface`, making them unreachable through the interface — which is part of why the broken restore paths never got exercised.
+
+**Solution:** Added the missing methods to `StoreInterface`. Verified no other implementers exist in the workspace before extending the interface.
+
+**Lesson:** When a feature seems unused/untested, check whether it is even reachable through the interface. Diff exported impl methods against the interface when reviewing API surface.
+
+### 3. Chunk IN Clauses in Batch Prefetches
+
+**Problem:** `prefetchEntityAttributes` issued one `WHERE entity_id IN (...)` with every matched ID; `EntityListByAttribute` has no LIMIT, so large match sets would exceed driver bound-parameter limits (SQLite 999/32766, MySQL 65535).
+
+**Solution:** IDs are now queried in chunks of `prefetchIDChunkSize` (500). The size is a package variable so tests can force the multi-chunk path with a handful of rows (`TestStorePrefetchChunksLargeIDLists`).
+
+**Lesson:** Any `WhereIn` built from query results must be chunked; only caller-supplied small slices may go in unchunked.
+
+### 4. Hydration Helpers Must Not Mutate Caller Maps
+
+**Problem:** `normalizeDateTimeColumns` rewrote the caller's data map in place — a hidden side effect in a hydration helper.
+
+**Solution:** It now copies the map lazily, only when a value actually needs rewriting (the common already-canonical path allocates nothing).
+
+**Lesson:** Functions that transform a map for internal use must copy before writing; mutation of input maps is never part of an implicit contract.

@@ -138,7 +138,14 @@ GetTaxonomyTermTrashTableName() string
 GetEntityTaxonomyTableName() string
 
 // Migration
-AutoMigrate(ctx context.Context) error
+MigrateUp(ctx context.Context, tx ...*sql.Tx) error
+MigrateDown(ctx context.Context, tx ...*sql.Tx) error
+
+// Transactions
+// Transaction runs txFunc with a store whose statements all execute inside
+// a single database transaction; the transaction rolls back if txFunc
+// returns an error. Nested Transaction calls are rejected.
+Transaction(ctx context.Context, txFunc func(StoreInterface) error) error
 ```
 
 ## EntityInterface
