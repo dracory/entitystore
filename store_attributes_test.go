@@ -655,6 +655,56 @@ func TestStoreAttributesSetDuplicateKeyFallback(t *testing.T) {
 	}
 }
 
+// TestStoreAttributesSetBatchDuplicateKeyFallback forces a unique-key
+// violation inside the multi-row insert path. The chunk must roll back to its
+// savepoint and retry row-by-row: non-conflicting rows insert, while the
+// conflicting row falls back to an update.
+func TestStoreAttributesSetBatchDuplicateKeyFallback(t *testing.T) {
+	db := InitDB("attr_batch_dup_fallback_test")
+
+	store, err := NewStore(NewStoreOptions{
+		DB:                 db,
+		EntityTableName:    "batch_dup_entity",
+		AttributeTableName: "batch_dup_attribute",
+		AutomigrateEnabled: true,
+	})
+	if err != nil {
+		t.Fatal("NewStore failed:", err)
+	}
+
+	ctx := context.Background()
+	entity, err := store.EntityCreateWithType(ctx, "product")
+	if err != nil {
+		t.Fatal("EntityCreateWithType failed:", err)
+	}
+	if err := store.AttributeSetString(ctx, entity.ID(), "color", "red"); err != nil {
+		t.Fatal("initial AttributeSetString failed:", err)
+	}
+
+	impl := store.(*storeImplementation)
+	now := "2026-12-29 12:00:00"
+	err = impl.db.Transaction(func(tx orm.Query) error {
+		return impl.attributeInsertRowsWithFallback(tx, entity.ID(), []pendingAttributeInsert{
+			newPendingAttributeInsert(entity.ID(), "size", "large", now),
+			newPendingAttributeInsert(entity.ID(), "color", "blue", now),
+			newPendingAttributeInsert(entity.ID(), "weight", "200", now),
+		}, now)
+	})
+	if err != nil {
+		t.Fatalf("batched duplicate fallback failed: %v", err)
+	}
+
+	for key, want := range map[string]string{"size": "large", "color": "blue", "weight": "200"} {
+		got, exists, err := store.AttributeGetString(ctx, entity.ID(), key)
+		if err != nil {
+			t.Fatalf("AttributeGetString(%q) failed: %v", key, err)
+		}
+		if !exists || got != want {
+			t.Fatalf("AttributeGetString(%q) = (%q, %v), want (%q, true)", key, got, exists, want)
+		}
+	}
+}
+
 func TestIsDuplicateKeyError(t *testing.T) {
 	if isDuplicateKeyError(nil) {
 		t.Error("nil error should not be classified as duplicate key")
@@ -884,9 +934,9 @@ func TestStoreAttributesSetBatchedInserts(t *testing.T) {
 		t.Fatal("NewStore failed:", err)
 	}
 
-	previousChunkSize := attributeInsertChunkSize
-	attributeInsertChunkSize = 2
-	defer func() { attributeInsertChunkSize = previousChunkSize }()
+	previousChunkSize := attributeWriteChunkSize
+	attributeWriteChunkSize = 2
+	defer func() { attributeWriteChunkSize = previousChunkSize }()
 
 	ctx := context.Background()
 	entity, err := store.EntityCreateWithType(ctx, "product")
@@ -894,11 +944,45 @@ func TestStoreAttributesSetBatchedInserts(t *testing.T) {
 		t.Fatal("EntityCreateWithType failed:", err)
 	}
 
+	queryLog := store.(*storeImplementation).db
+	queryLog.EnableQueryLog()
+	queryLog.FlushQueryLog()
+
 	initial := map[string]string{
 		"k1": "v1", "k2": "v2", "k3": "v3", "k4": "v4", "k5": "v5",
 	}
 	if err := store.AttributesSet(ctx, entity.ID(), initial); err != nil {
 		t.Fatal("batched AttributesSet failed:", err)
+	}
+
+	// Result correctness alone cannot prove chunking. Five keys at chunk size
+	// two must produce three lookup SELECTs and three multi-row INSERTs, with
+	// each statement staying within its chunk's placeholder budget.
+	var lookupQueries, insertQueries int
+	for _, q := range queryLog.GetQueryLog() {
+		if !strings.Contains(q.Query, "batch_attribute") {
+			continue
+		}
+		upper := strings.ToUpper(q.Query)
+		placeholders := strings.Count(q.Query, "?")
+		switch {
+		case strings.HasPrefix(upper, "SELECT") && strings.Contains(upper, " IN "):
+			lookupQueries++
+			if placeholders > 3 {
+				t.Errorf("lookup query used %d placeholders, want at most 3: %s", placeholders, q.Query)
+			}
+		case strings.HasPrefix(upper, "INSERT INTO"):
+			insertQueries++
+			if placeholders > 12 {
+				t.Errorf("insert query used %d placeholders, want at most 12: %s", placeholders, q.Query)
+			}
+		}
+	}
+	if lookupQueries != 3 {
+		t.Errorf("expected 3 chunked lookup queries, got %d", lookupQueries)
+	}
+	if insertQueries != 3 {
+		t.Errorf("expected 3 chunked multi-row inserts, got %d", insertQueries)
 	}
 	for k, want := range initial {
 		got, exists, err := store.AttributeGetString(ctx, entity.ID(), k)
@@ -997,6 +1081,9 @@ func TestStoreAttributeKeyIndex(t *testing.T) {
 	}
 	if !attributeKeyIndexed(t, db, store.GetAttributeTableName()) {
 		t.Fatal("attribute_key index missing on freshly created table")
+	}
+	if err := store.MigrateUp(context.Background()); err != nil {
+		t.Fatal("idempotent MigrateUp failed:", err)
 	}
 
 	// Simulate a table created before the index existed: drop the index,

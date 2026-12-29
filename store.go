@@ -228,18 +228,43 @@ func (st *storeImplementation) attributeTableCreate() error {
 // index without a prefix length, and the key index already narrows
 // attribute-filtered queries to a handful of rows.
 func (st *storeImplementation) ensureAttributeKeyIndex(tableName string) error {
-	indexes, err := st.db.Schema().GetIndexes(tableName)
+	indexed, err := st.hasAttributeKeyIndex(tableName)
 	if err != nil {
 		return err
 	}
-	for _, index := range indexes {
-		if len(index.Columns) == 1 && strings.EqualFold(index.Columns[0], COLUMN_ATTRIBUTE_KEY) {
-			return nil
-		}
+	if indexed {
+		return nil
 	}
-	return st.db.Schema().Table(tableName, func(table contractsschema.Blueprint) {
+
+	createErr := st.db.Schema().Table(tableName, func(table contractsschema.Blueprint) {
 		table.Index(COLUMN_ATTRIBUTE_KEY)
 	})
+	if createErr == nil {
+		return nil
+	}
+
+	// Automigration commonly runs in every application instance at startup.
+	// Another instance may have created the index between the check above and
+	// this create, so treat the migration as successful when the desired index
+	// is present after the create error.
+	indexed, recheckErr := st.hasAttributeKeyIndex(tableName)
+	if recheckErr == nil && indexed {
+		return nil
+	}
+	return createErr
+}
+
+func (st *storeImplementation) hasAttributeKeyIndex(tableName string) (bool, error) {
+	indexes, err := st.db.Schema().GetIndexes(tableName)
+	if err != nil {
+		return false, err
+	}
+	for _, index := range indexes {
+		if len(index.Columns) == 1 && strings.EqualFold(index.Columns[0], COLUMN_ATTRIBUTE_KEY) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (st *storeImplementation) entityTrashTableCreate() error {
