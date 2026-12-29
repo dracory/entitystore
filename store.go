@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/dracory/neat"
 	"github.com/dracory/neat/contracts/database/orm"
@@ -205,7 +206,7 @@ func (st *storeImplementation) entityTableCreate() error {
 
 func (st *storeImplementation) attributeTableCreate() error {
 	if st.db.Schema().HasTable(st.attributeTableName) {
-		return nil
+		return st.ensureAttributeKeyIndex(st.attributeTableName)
 	}
 	return st.db.Schema().Create(st.attributeTableName, func(table contractsschema.Blueprint) {
 		table.String(COLUMN_ID, ID_COLUMN_LENGTH)
@@ -216,7 +217,28 @@ func (st *storeImplementation) attributeTableCreate() error {
 		table.DateTime(COLUMN_CREATED_AT)
 		table.DateTime(COLUMN_UPDATED_AT)
 		table.Index(COLUMN_ENTITY_ID)
+		table.Index(COLUMN_ATTRIBUTE_KEY)
 		table.Unique(COLUMN_ENTITY_ID, COLUMN_ATTRIBUTE_KEY)
+	})
+}
+
+// ensureAttributeKeyIndex adds the attribute_key lookup index to
+// attribute tables created before the index existed. attribute_value is
+// deliberately not indexed: it is a TEXT column, which MySQL refuses to
+// index without a prefix length, and the key index already narrows
+// attribute-filtered queries to a handful of rows.
+func (st *storeImplementation) ensureAttributeKeyIndex(tableName string) error {
+	indexes, err := st.db.Schema().GetIndexes(tableName)
+	if err != nil {
+		return err
+	}
+	for _, index := range indexes {
+		if len(index.Columns) == 1 && strings.EqualFold(index.Columns[0], COLUMN_ATTRIBUTE_KEY) {
+			return nil
+		}
+	}
+	return st.db.Schema().Table(tableName, func(table contractsschema.Blueprint) {
+		table.Index(COLUMN_ATTRIBUTE_KEY)
 	})
 }
 
@@ -240,7 +262,7 @@ func (st *storeImplementation) entityTrashTableCreate() error {
 
 func (st *storeImplementation) attributeTrashTableCreate() error {
 	if st.db.Schema().HasTable(st.attributeTrashTableName) {
-		return nil
+		return st.ensureAttributeKeyIndex(st.attributeTrashTableName)
 	}
 	return st.db.Schema().Create(st.attributeTrashTableName, func(table contractsschema.Blueprint) {
 		table.String(COLUMN_ID, ID_COLUMN_LENGTH)
@@ -253,6 +275,7 @@ func (st *storeImplementation) attributeTrashTableCreate() error {
 		table.DateTime(COLUMN_DELETED_AT)
 		table.String(COLUMN_DELETED_BY, ID_COLUMN_LENGTH)
 		table.Index(COLUMN_ENTITY_ID)
+		table.Index(COLUMN_ATTRIBUTE_KEY)
 		table.Unique(COLUMN_ENTITY_ID, COLUMN_ATTRIBUTE_KEY)
 	})
 }

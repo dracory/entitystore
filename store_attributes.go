@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"uuid"
@@ -533,39 +534,118 @@ func (st *storeImplementation) AttributesSet(ctx context.Context, entityID strin
 	})
 }
 
+// attributeInsertChunkSize caps rows per multi-row INSERT so the bound
+// parameter count stays under every driver's limit — SQLite's historical
+// 999-variable ceiling is the binding constraint at 6 columns per row.
+// A variable, not a constant, so tests can exercise the multi-chunk path
+// with a handful of rows.
+var attributeInsertChunkSize = 100
+
+// pendingAttributeInsert is one buffered attribute row awaiting insert,
+// kept with its key/value so a duplicate-key fallback can retry it
+// individually.
+type pendingAttributeInsert struct {
+	key   string
+	value string
+	row   map[string]any
+}
+
 func (st *storeImplementation) attributesSetInTx(tx orm.Query, entityID string, attributes map[string]string) error {
-	for key, value := range attributes {
+	keys := make([]string, 0, len(attributes))
+	for key := range attributes {
 		if key == "" {
 			return errors.New("attribute key cannot be empty")
 		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	sort.Strings(keys)
 
-		// Statements on tx are isolated per execution — neat resets the
-		// builder's statement state after each terminal op (v0.58.0), so
-		// this loop's wheres cannot leak into the next key's statement.
-		var rows []attributeRow
-		err := tx.Table(st.attributeTableName).
-			Where(COLUMN_ENTITY_ID+" = ?", entityID).
-			Where(COLUMN_ATTRIBUTE_KEY+" = ?", key).
-			Limit(1).
-			Get(&rows)
-		if err != nil {
-			return err
-		}
+	// One lookup resolves every key's existing row. The per-key SELECT
+	// this replaces cost a full Prepare+Execute round trip per attribute
+	// on remote databases — the dominant RTT multiplier on the durable
+	// inbox write path.
+	keyArgs := make([]any, len(keys))
+	for i, key := range keys {
+		keyArgs[i] = key
+	}
+	var existingRows []attributeRow
+	if err := tx.Table(st.attributeTableName).
+		Where(COLUMN_ENTITY_ID+" = ?", entityID).
+		WhereIn(COLUMN_ATTRIBUTE_KEY, keyArgs).
+		Get(&existingRows); err != nil {
+		return err
+	}
+	existing := make(map[string]string, len(existingRows))
+	for _, row := range existingRows {
+		existing[row.AttributeKey] = row.ID
+	}
 
-		now := carbon.Now(carbon.UTC).ToDateTimeString(carbon.UTC)
+	now := carbon.Now(carbon.UTC).ToDateTimeString(carbon.UTC)
 
-		if len(rows) > 0 {
-			_, err := tx.Table(st.attributeTableName).
-				Where(COLUMN_ID+" = ?", rows[0].ID).
+	var inserts []pendingAttributeInsert
+	for _, key := range keys {
+		value := attributes[key]
+		if id, ok := existing[key]; ok {
+			if _, err := tx.Table(st.attributeTableName).
+				Where(COLUMN_ID+" = ?", id).
 				Update(map[string]any{
 					COLUMN_ATTRIBUTE_VALUE: value,
 					COLUMN_UPDATED_AT:      now,
-				})
-			if err != nil {
+				}); err != nil {
 				return err
 			}
-		} else {
-			if err := st.attributeInsertWithFallback(tx, entityID, key, value, now); err != nil {
+			continue
+		}
+		inserts = append(inserts, pendingAttributeInsert{
+			key:   key,
+			value: value,
+			row: map[string]any{
+				COLUMN_ID:              uuid.NewV7().String(),
+				COLUMN_ENTITY_ID:       entityID,
+				COLUMN_ATTRIBUTE_KEY:   key,
+				COLUMN_ATTRIBUTE_VALUE: value,
+				COLUMN_CREATED_AT:      now,
+				COLUMN_UPDATED_AT:      now,
+			},
+		})
+	}
+	return st.attributeInsertRowsWithFallback(tx, entityID, inserts, now)
+}
+
+// attributeInsertRowsWithFallback writes the missing attributes as
+// chunked multi-row INSERTs — one statement per chunk instead of one
+// per attribute. On a unique-key violation the whole chunk statement
+// rolls back to its savepoint and each row retries through the per-key
+// insert-or-update path, preserving the find-then-write semantics under
+// concurrent writers.
+func (st *storeImplementation) attributeInsertRowsWithFallback(tx orm.Query, entityID string, inserts []pendingAttributeInsert, now string) error {
+	for start := 0; start < len(inserts); start += attributeInsertChunkSize {
+		end := min(start+attributeInsertChunkSize, len(inserts))
+		chunk := inserts[start:end]
+
+		batch := make([]map[string]any, len(chunk))
+		for i, pending := range chunk {
+			batch[i] = pending.row
+		}
+
+		if err := tx.SavePoint("sp_attr_insert"); err != nil {
+			return err
+		}
+		err := tx.Table(st.attributeTableName).Create(batch)
+		if err == nil {
+			continue
+		}
+		if !isDuplicateKeyError(err) {
+			return err
+		}
+		if rbErr := tx.RollbackTo("sp_attr_insert"); rbErr != nil {
+			return rbErr
+		}
+		for _, pending := range chunk {
+			if err := st.attributeInsertWithFallback(tx, entityID, pending.key, pending.value, now); err != nil {
 				return err
 			}
 		}

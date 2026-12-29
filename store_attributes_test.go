@@ -2,7 +2,9 @@ package entitystore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/dracory/neat/contracts/database/orm"
@@ -862,5 +864,153 @@ func TestStoreTransaction(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected nested Transaction to be rejected")
+	}
+}
+
+// TestStoreAttributesSetBatchedInserts exercises the chunked multi-row
+// insert path: with the chunk size forced below the attribute count, a
+// single AttributesSet must still write every row, and a mixed
+// insert/update call must update existing keys while inserting new ones.
+func TestStoreAttributesSetBatchedInserts(t *testing.T) {
+	db := InitDB("attr_batch_insert_test")
+
+	store, err := NewStore(NewStoreOptions{
+		DB:                 db,
+		EntityTableName:    "batch_entity",
+		AttributeTableName: "batch_attribute",
+		AutomigrateEnabled: true,
+	})
+	if err != nil {
+		t.Fatal("NewStore failed:", err)
+	}
+
+	previousChunkSize := attributeInsertChunkSize
+	attributeInsertChunkSize = 2
+	defer func() { attributeInsertChunkSize = previousChunkSize }()
+
+	ctx := context.Background()
+	entity, err := store.EntityCreateWithType(ctx, "product")
+	if err != nil {
+		t.Fatal("EntityCreateWithType failed:", err)
+	}
+
+	initial := map[string]string{
+		"k1": "v1", "k2": "v2", "k3": "v3", "k4": "v4", "k5": "v5",
+	}
+	if err := store.AttributesSet(ctx, entity.ID(), initial); err != nil {
+		t.Fatal("batched AttributesSet failed:", err)
+	}
+	for k, want := range initial {
+		got, exists, err := store.AttributeGetString(ctx, entity.ID(), k)
+		if err != nil {
+			t.Fatalf("AttributeGetString(%q) failed: %v", k, err)
+		}
+		if !exists || got != want {
+			t.Fatalf("key %q = %q (exists=%v), want %q", k, got, exists, want)
+		}
+	}
+
+	// Mixed call: k1/k3 update in place, k6/k7 insert through the
+	// chunked path, k2 stays untouched.
+	mixed := map[string]string{
+		"k1": "v1x", "k3": "v3x", "k6": "v6", "k7": "v7",
+	}
+	if err := store.AttributesSet(ctx, entity.ID(), mixed); err != nil {
+		t.Fatal("mixed AttributesSet failed:", err)
+	}
+	for k, want := range map[string]string{
+		"k1": "v1x", "k2": "v2", "k3": "v3x", "k4": "v4", "k5": "v5", "k6": "v6", "k7": "v7",
+	} {
+		got, exists, err := store.AttributeGetString(ctx, entity.ID(), k)
+		if err != nil {
+			t.Fatalf("AttributeGetString(%q) failed: %v", k, err)
+		}
+		if !exists || got != want {
+			t.Fatalf("key %q = %q (exists=%v), want %q", k, got, exists, want)
+		}
+	}
+}
+
+// attributeKeyIndexed reports whether the table has a single-column index
+// on attribute_key (the lookup index added for attribute-filtered queries).
+func attributeKeyIndexed(t *testing.T, db *sql.DB, table string) bool {
+	t.Helper()
+	rows, err := db.Query("PRAGMA index_list(" + table + ")")
+	if err != nil {
+		t.Fatalf("PRAGMA index_list(%s) failed: %v", table, err)
+	}
+	defer rows.Close()
+	type idx struct {
+		name   string
+		unique int
+	}
+	var indexes []idx
+	for rows.Next() {
+		var seq, unique, partial int
+		var name, origin string
+		if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+			t.Fatalf("index_list scan failed: %v", err)
+		}
+		indexes = append(indexes, idx{name: name, unique: unique})
+	}
+	for _, in := range indexes {
+		if in.unique == 1 && strings.HasSuffix(in.name, "attribute_key") {
+			// The (entity_id, attribute_key) UNIQUE index leads with
+			// entity_id and does not serve key-only lookups.
+			continue
+		}
+		colRows, err := db.Query("PRAGMA index_info(" + in.name + ")")
+		if err != nil {
+			t.Fatalf("PRAGMA index_info(%s) failed: %v", in.name, err)
+		}
+		var cols []string
+		for colRows.Next() {
+			var seqno, cid int
+			var name string
+			if err := colRows.Scan(&seqno, &cid, &name); err != nil {
+				colRows.Close()
+				t.Fatalf("index_info scan failed: %v", err)
+			}
+			cols = append(cols, name)
+		}
+		colRows.Close()
+		if len(cols) == 1 && cols[0] == COLUMN_ATTRIBUTE_KEY {
+			return true
+		}
+	}
+	return false
+}
+
+// TestStoreAttributeKeyIndex verifies the attribute_key lookup index is
+// created for new tables and added to pre-existing tables by MigrateUp.
+func TestStoreAttributeKeyIndex(t *testing.T) {
+	db := InitDB("attr_key_index_test")
+
+	store, err := NewStore(NewStoreOptions{
+		DB:                 db,
+		EntityTableName:    "idx_entity",
+		AttributeTableName: "idx_attribute",
+		AutomigrateEnabled: true,
+	})
+	if err != nil {
+		t.Fatal("NewStore failed:", err)
+	}
+	if !attributeKeyIndexed(t, db, store.GetAttributeTableName()) {
+		t.Fatal("attribute_key index missing on freshly created table")
+	}
+
+	// Simulate a table created before the index existed: drop the index,
+	// then re-run MigrateUp — the ensure step must re-add it.
+	if _, err := db.Exec("DROP INDEX idx_attribute_attribute_key_index"); err != nil {
+		t.Fatalf("DROP INDEX failed: %v", err)
+	}
+	if attributeKeyIndexed(t, db, store.GetAttributeTableName()) {
+		t.Fatal("attribute_key index still present after DROP INDEX")
+	}
+	if err := store.MigrateUp(context.Background()); err != nil {
+		t.Fatal("MigrateUp failed:", err)
+	}
+	if !attributeKeyIndexed(t, db, store.GetAttributeTableName()) {
+		t.Fatal("attribute_key index not restored by MigrateUp on existing table")
 	}
 }
