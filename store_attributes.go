@@ -534,12 +534,12 @@ func (st *storeImplementation) AttributesSet(ctx context.Context, entityID strin
 	})
 }
 
-// attributeInsertChunkSize caps rows per multi-row INSERT so the bound
-// parameter count stays under every driver's limit — SQLite's historical
-// 999-variable ceiling is the binding constraint at 6 columns per row.
-// A variable, not a constant, so tests can exercise the multi-chunk path
-// with a handful of rows.
-var attributeInsertChunkSize = 100
+// attributeWriteChunkSize caps keys per lookup and rows per multi-row
+// INSERT so each statement's bound parameter count stays under every
+// driver's limit — SQLite's historical 999-variable ceiling is the binding
+// constraint at 6 columns per inserted row. A variable, not a constant, so
+// tests can exercise the multi-chunk path with a handful of rows.
+var attributeWriteChunkSize = 100
 
 // pendingAttributeInsert is one buffered attribute row awaiting insert,
 // kept with its key/value so a duplicate-key fallback can retry it
@@ -548,6 +548,21 @@ type pendingAttributeInsert struct {
 	key   string
 	value string
 	row   map[string]any
+}
+
+func newPendingAttributeInsert(entityID, key, value, now string) pendingAttributeInsert {
+	return pendingAttributeInsert{
+		key:   key,
+		value: value,
+		row: map[string]any{
+			COLUMN_ID:              uuid.NewV7().String(),
+			COLUMN_ENTITY_ID:       entityID,
+			COLUMN_ATTRIBUTE_KEY:   key,
+			COLUMN_ATTRIBUTE_VALUE: value,
+			COLUMN_CREATED_AT:      now,
+			COLUMN_UPDATED_AT:      now,
+		},
+	}
 }
 
 func (st *storeImplementation) attributesSetInTx(tx orm.Query, entityID string, attributes map[string]string) error {
@@ -563,20 +578,27 @@ func (st *storeImplementation) attributesSetInTx(tx orm.Query, entityID string, 
 	}
 	sort.Strings(keys)
 
-	// One lookup resolves every key's existing row. The per-key SELECT
-	// this replaces cost a full Prepare+Execute round trip per attribute
-	// on remote databases — the dominant RTT multiplier on the durable
-	// inbox write path.
-	keyArgs := make([]any, len(keys))
-	for i, key := range keys {
-		keyArgs[i] = key
-	}
+	// Chunked lookups resolve every key's existing row without exceeding
+	// driver bind-parameter limits. The per-key SELECT this replaces cost a
+	// full Prepare+Execute round trip per attribute on remote databases — the
+	// dominant RTT multiplier on the durable inbox write path.
 	var existingRows []attributeRow
-	if err := tx.Table(st.attributeTableName).
-		Where(COLUMN_ENTITY_ID+" = ?", entityID).
-		WhereIn(COLUMN_ATTRIBUTE_KEY, keyArgs).
-		Get(&existingRows); err != nil {
-		return err
+	for start := 0; start < len(keys); start += attributeWriteChunkSize {
+		end := min(start+attributeWriteChunkSize, len(keys))
+		keyArgs := make([]any, end-start)
+		for i, key := range keys[start:end] {
+			keyArgs[i] = key
+		}
+
+		var chunkRows []attributeRow
+		if err := tx.Table(st.attributeTableName).
+			Select([]string{COLUMN_ID, COLUMN_ATTRIBUTE_KEY}).
+			Where(COLUMN_ENTITY_ID+" = ?", entityID).
+			WhereIn(COLUMN_ATTRIBUTE_KEY, keyArgs).
+			Get(&chunkRows); err != nil {
+			return err
+		}
+		existingRows = append(existingRows, chunkRows...)
 	}
 	existing := make(map[string]string, len(existingRows))
 	for _, row := range existingRows {
@@ -599,18 +621,7 @@ func (st *storeImplementation) attributesSetInTx(tx orm.Query, entityID string, 
 			}
 			continue
 		}
-		inserts = append(inserts, pendingAttributeInsert{
-			key:   key,
-			value: value,
-			row: map[string]any{
-				COLUMN_ID:              uuid.NewV7().String(),
-				COLUMN_ENTITY_ID:       entityID,
-				COLUMN_ATTRIBUTE_KEY:   key,
-				COLUMN_ATTRIBUTE_VALUE: value,
-				COLUMN_CREATED_AT:      now,
-				COLUMN_UPDATED_AT:      now,
-			},
-		})
+		inserts = append(inserts, newPendingAttributeInsert(entityID, key, value, now))
 	}
 	return st.attributeInsertRowsWithFallback(tx, entityID, inserts, now)
 }
@@ -622,8 +633,8 @@ func (st *storeImplementation) attributesSetInTx(tx orm.Query, entityID string, 
 // insert-or-update path, preserving the find-then-write semantics under
 // concurrent writers.
 func (st *storeImplementation) attributeInsertRowsWithFallback(tx orm.Query, entityID string, inserts []pendingAttributeInsert, now string) error {
-	for start := 0; start < len(inserts); start += attributeInsertChunkSize {
-		end := min(start+attributeInsertChunkSize, len(inserts))
+	for start := 0; start < len(inserts); start += attributeWriteChunkSize {
+		end := min(start+attributeWriteChunkSize, len(inserts))
 		chunk := inserts[start:end]
 
 		batch := make([]map[string]any, len(chunk))
