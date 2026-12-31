@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"reflect"
 	"strings"
 
 	"github.com/dracory/neat"
@@ -29,6 +31,7 @@ type storeImplementation struct {
 	entityTaxonomyTableName    string
 	taxonomiesEnabled          bool
 	db                         *neat.Database
+	mysqlBackend               bool
 	txq                        orm.Query // non-nil inside Transaction: all statements route to the bound tx
 	automigrateEnabled         bool
 	debugEnabled               bool
@@ -206,6 +209,9 @@ func (st *storeImplementation) entityTableCreate() error {
 
 func (st *storeImplementation) attributeTableCreate() error {
 	if st.db.Schema().HasTable(st.attributeTableName) {
+		if err := st.ensureMySQLAttributeValueLongText(st.attributeTableName); err != nil {
+			return err
+		}
 		return st.ensureAttributeKeyIndex(st.attributeTableName)
 	}
 	return st.db.Schema().Create(st.attributeTableName, func(table contractsschema.Blueprint) {
@@ -213,13 +219,51 @@ func (st *storeImplementation) attributeTableCreate() error {
 		table.Primary(COLUMN_ID)
 		table.String(COLUMN_ENTITY_ID, ID_COLUMN_LENGTH)
 		table.String(COLUMN_ATTRIBUTE_KEY, 255)
-		table.Text(COLUMN_ATTRIBUTE_VALUE)
+		table.LongText(COLUMN_ATTRIBUTE_VALUE)
 		table.DateTime(COLUMN_CREATED_AT)
 		table.DateTime(COLUMN_UPDATED_AT)
 		table.Index(COLUMN_ENTITY_ID)
 		table.Index(COLUMN_ATTRIBUTE_KEY)
 		table.Unique(COLUMN_ENTITY_ID, COLUMN_ATTRIBUTE_KEY)
 	})
+}
+
+// sqlDBIsMySQL reports whether an already-open handle uses a MySQL-compatible
+// driver. NewStore receives only the handle, not the original DSN, so driver
+// detection has to happen at the construction boundary.
+func sqlDBIsMySQL(sqlDB *sql.DB) bool {
+	if sqlDB == nil || sqlDB.Driver() == nil {
+		return false
+	}
+	name := strings.ToLower(reflect.TypeOf(sqlDB.Driver()).String())
+	return strings.Contains(name, "mysql") || strings.Contains(name, "maria")
+}
+
+// ensureMySQLAttributeValueLongText widens attribute values on pre-existing
+// MySQL tables. MySQL TEXT rejects values over 64 KiB in strict mode; workflow
+// node settings can legitimately exceed that. Other backends already map TEXT
+// to an unbounded or large-equivalent type, and SQLite cannot alter column
+// types in place, so the migration is intentionally MySQL-only.
+func (st *storeImplementation) ensureMySQLAttributeValueLongText(tableName string) error {
+	if !st.mysqlBackend {
+		return nil
+	}
+	columns, err := st.db.Schema().GetColumns(tableName)
+	if err != nil {
+		return err
+	}
+	for _, column := range columns {
+		if !strings.EqualFold(column.Name, COLUMN_ATTRIBUTE_VALUE) {
+			continue
+		}
+		if strings.EqualFold(column.TypeName, "longtext") {
+			return nil
+		}
+		return st.db.Schema().Table(tableName, func(table contractsschema.Blueprint) {
+			table.LongText(COLUMN_ATTRIBUTE_VALUE).Change()
+		})
+	}
+	return fmt.Errorf("attribute table %q is missing column %q", tableName, COLUMN_ATTRIBUTE_VALUE)
 }
 
 // ensureAttributeKeyIndex adds the attribute_key lookup index to
@@ -287,6 +331,9 @@ func (st *storeImplementation) entityTrashTableCreate() error {
 
 func (st *storeImplementation) attributeTrashTableCreate() error {
 	if st.db.Schema().HasTable(st.attributeTrashTableName) {
+		if err := st.ensureMySQLAttributeValueLongText(st.attributeTrashTableName); err != nil {
+			return err
+		}
 		return st.ensureAttributeKeyIndex(st.attributeTrashTableName)
 	}
 	return st.db.Schema().Create(st.attributeTrashTableName, func(table contractsschema.Blueprint) {
@@ -294,7 +341,7 @@ func (st *storeImplementation) attributeTrashTableCreate() error {
 		table.Primary(COLUMN_ID)
 		table.String(COLUMN_ENTITY_ID, ID_COLUMN_LENGTH)
 		table.String(COLUMN_ATTRIBUTE_KEY, 255)
-		table.Text(COLUMN_ATTRIBUTE_VALUE)
+		table.LongText(COLUMN_ATTRIBUTE_VALUE)
 		table.DateTime(COLUMN_CREATED_AT)
 		table.DateTime(COLUMN_UPDATED_AT)
 		table.DateTime(COLUMN_DELETED_AT)

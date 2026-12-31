@@ -58,6 +58,7 @@ func NewStore(opts NewStoreOptions) (StoreInterface, error) {
 		automigrateEnabled:         opts.AutomigrateEnabled,
 		debugEnabled:               opts.DebugEnabled,
 		db:                         neatDB,
+		mysqlBackend:               sqlDBIsMySQL(opts.DB),
 	}
 
 	if store.entityTableName == "" {
