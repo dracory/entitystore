@@ -304,15 +304,16 @@ func withMySQLCanonicalShowCreateSession(sqlDB *sql.DB, fn func(*sql.Conn) error
 	}
 	defer conn.Close()
 
-	var sqlMode, clientCharset, connectionCharset, resultsCharset string
+	var sqlMode, clientCharset, connectionCharset, collationConnection string
+	var resultsCharset sql.NullString
 	var quoteShowCreate int
-	if err = conn.QueryRowContext(context.Background(), "select @@sql_mode, @@sql_quote_show_create, @@character_set_client, @@character_set_connection, @@character_set_results").Scan(&sqlMode, &quoteShowCreate, &clientCharset, &connectionCharset, &resultsCharset); err != nil {
+	if err = conn.QueryRowContext(context.Background(), "select @@sql_mode, @@sql_quote_show_create, @@character_set_client, @@character_set_connection, @@collation_connection, @@character_set_results").Scan(&sqlMode, &quoteShowCreate, &clientCharset, &connectionCharset, &collationConnection, &resultsCharset); err != nil {
 		return err
 	}
 	canonicalMode := mysqlModeWithout(sqlMode, "ANSI_QUOTES", "NO_BACKSLASH_ESCAPES")
 	modeChanged := canonicalMode != sqlMode
 	quoteChanged := quoteShowCreate != 1
-	charsetChanged := clientCharset != "utf8mb4" || connectionCharset != "utf8mb4" || resultsCharset != "utf8mb4"
+	charsetChanged := clientCharset != "utf8mb4" || connectionCharset != "utf8mb4" || !resultsCharset.Valid || resultsCharset.String != "binary"
 
 	if modeChanged {
 		if !isMySQLModeList(canonicalMode) || !isMySQLModeList(sqlMode) {
@@ -328,7 +329,7 @@ func withMySQLCanonicalShowCreateSession(sqlDB *sql.DB, fn func(*sql.Conn) error
 		}
 	}
 	if charsetChanged {
-		if _, err = conn.ExecContext(context.Background(), "set session character_set_client = utf8mb4, character_set_connection = utf8mb4, character_set_results = utf8mb4"); err != nil {
+		if _, err = conn.ExecContext(context.Background(), "set session character_set_client = utf8mb4, character_set_connection = utf8mb4, character_set_results = binary"); err != nil {
 			return err
 		}
 	}
@@ -336,7 +337,17 @@ func withMySQLCanonicalShowCreateSession(sqlDB *sql.DB, fn func(*sql.Conn) error
 	defer func() {
 		var restoreErr error
 		if charsetChanged {
-			_, restoreErr = conn.ExecContext(context.Background(), fmt.Sprintf("set session character_set_client = %s, character_set_connection = %s, character_set_results = %s", clientCharset, connectionCharset, resultsCharset))
+			if !isMySQLCharsetName(clientCharset) || !isMySQLCharsetName(collationConnection) || (resultsCharset.Valid && !isMySQLCharsetName(resultsCharset.String)) {
+				if err == nil {
+					err = fmt.Errorf("unsupported mysql character set or collation")
+				}
+				return
+			}
+			restoreResults := "NULL"
+			if resultsCharset.Valid {
+				restoreResults = resultsCharset.String
+			}
+			_, restoreErr = conn.ExecContext(context.Background(), fmt.Sprintf("set session character_set_client = %s, collation_connection = %s, character_set_results = %s", clientCharset, collationConnection, restoreResults))
 		}
 		if quoteChanged {
 			if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("set session sql_quote_show_create = %d", quoteShowCreate)); restoreErr == nil {
@@ -354,6 +365,16 @@ func withMySQLCanonicalShowCreateSession(sqlDB *sql.DB, fn func(*sql.Conn) error
 	}()
 
 	return fn(conn)
+}
+
+func isMySQLCharsetName(value string) bool {
+	for _, c := range value {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			continue
+		}
+		return false
+	}
+	return value != ""
 }
 
 func mysqlModeWithout(mode string, removed ...string) string {
@@ -455,7 +476,7 @@ func mysqlHexEncodeStringDefault(definition string) string {
 	}
 	needsHex := false
 	for _, c := range decoded {
-		if c == 92 || c >= 0x80 {
+		if c == 92 {
 			needsHex = true
 			break
 		}

@@ -37,7 +37,11 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	trashTable := attributeTable + "_trash"
 	largeDefaultTable := attributeTable + "_large"
 	unicodeDefaultTable := attributeTable + "_unicode"
+	largeUnicodeDefaultTable := attributeTable + "_unicode_large"
+	latinDefaultTable := attributeTable + "_latin"
 	t.Cleanup(func() {
+		_, _ = db.Exec("DROP TABLE IF EXISTS `" + latinDefaultTable + "`")
+		_, _ = db.Exec("DROP TABLE IF EXISTS `" + largeUnicodeDefaultTable + "`")
 		_, _ = db.Exec("DROP TABLE IF EXISTS `" + unicodeDefaultTable + "`")
 		_, _ = db.Exec("DROP TABLE IF EXISTS `" + largeDefaultTable + "`")
 		_, _ = db.Exec("DROP TABLE IF EXISTS `" + trashTable + "`")
@@ -101,6 +105,25 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 		t.Fatalf("create unicode-default legacy table: %v", err)
 	}
 
+	largeUnicodeDefault := strings.Repeat("é", 15000)
+	largeUnicodeDefaultSQL := strings.Replace(unicodeDefaultSQL, unicodeDefaultTable, largeUnicodeDefaultTable, 1)
+	largeUnicodeDefaultSQL = strings.Replace(largeUnicodeDefaultSQL, "default ('あ''')", "default ('"+largeUnicodeDefault+"')", 1)
+	if _, err := db.Exec(largeUnicodeDefaultSQL); err != nil {
+		t.Fatalf("create large-unicode-default legacy table: %v", err)
+	}
+
+	latinDefaultSQL := strings.Replace(unicodeDefaultSQL, unicodeDefaultTable, latinDefaultTable, 1)
+	latinDefaultSQL = strings.Replace(latinDefaultSQL, "default ('あ''')", "default ('"+string([]byte{0xe9})+"')", 1)
+	if _, err := db.Exec("SET NAMES latin1"); err != nil {
+		t.Fatalf("set latin1 creation charset: %v", err)
+	}
+	if _, err := db.Exec(latinDefaultSQL); err != nil {
+		t.Fatalf("create latin-default legacy table: %v", err)
+	}
+	if _, err := db.Exec("SET NAMES utf8mb4"); err != nil {
+		t.Fatalf("restore utf8mb4 creation charset: %v", err)
+	}
+
 	// Exercise the migration from session modes that alter SHOW CREATE TABLE
 	// quoting and backslash interpretation.
 	if _, err := db.Exec("SET SESSION sql_mode = 'STRICT_ALL_TABLES,ANSI_QUOTES,NO_BACKSLASH_ESCAPES'"); err != nil {
@@ -109,7 +132,7 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	if _, err := db.Exec("SET SESSION sql_quote_show_create = 0"); err != nil {
 		t.Fatalf("disable sql_quote_show_create: %v", err)
 	}
-	if _, err := db.Exec("SET SESSION character_set_client = sjis, character_set_results = utf8mb4"); err != nil {
+	if _, err := db.Exec("SET SESSION character_set_client = sjis, character_set_results = NULL"); err != nil {
 		t.Fatalf("set mismatched character sets: %v", err)
 	}
 
@@ -124,6 +147,14 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 		t.Fatalf("NewStore automigrate: %v", err)
 	}
 	_ = store
+
+	var initialResults sql.NullString
+	if err := db.QueryRow("select @@character_set_results").Scan(&initialResults); err != nil {
+		t.Fatal(err)
+	}
+	if initialResults.Valid {
+		t.Fatal("migration did not restore NULL character_set_results")
+	}
 
 	largeDefault := strings.Repeat("y", 40*1024)
 	largeDefaultSQL := "CREATE TABLE `" + largeDefaultTable + "` (" +
@@ -144,14 +175,32 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	if err := store.(*storeImplementation).ensureMySQLAttributeValueLongText(unicodeDefaultTable); err != nil {
 		t.Fatalf("unicode-default migration: %v", err)
 	}
+	if err := store.(*storeImplementation).ensureMySQLAttributeValueLongText(largeUnicodeDefaultTable); err != nil {
+		t.Fatalf("large-unicode-default migration: %v", err)
+	}
+
+	if _, err := db.Exec("SET SESSION character_set_client = latin1, collation_connection = latin1_general_cs, character_set_results = binary"); err != nil {
+		t.Fatalf("set latin1 migration charsets: %v", err)
+	}
+	if err := store.(*storeImplementation).ensureMySQLAttributeValueLongText(latinDefaultTable); err != nil {
+		t.Fatalf("latin-default migration: %v", err)
+	}
+	var restoredCollation, restoredResults string
+	if err := db.QueryRow("select @@collation_connection, @@character_set_results").Scan(&restoredCollation, &restoredResults); err != nil {
+		t.Fatal(err)
+	}
+	if restoredCollation != "latin1_general_cs" || restoredResults != "binary" {
+		t.Fatalf("migration did not restore collation/results: collation=%s results=%s", restoredCollation, restoredResults)
+	}
 
 	var sessionMode string
 	var quoteShowCreate int
-	if err := db.QueryRow("select @@sql_mode, @@sql_quote_show_create").Scan(&sessionMode, &quoteShowCreate); err != nil {
+	var sessionResults sql.NullString
+	if err := db.QueryRow("select @@sql_mode, @@sql_quote_show_create, @@character_set_results").Scan(&sessionMode, &quoteShowCreate, &sessionResults); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(sessionMode, "ANSI_QUOTES") || !strings.Contains(sessionMode, "NO_BACKSLASH_ESCAPES") || quoteShowCreate != 0 {
-		t.Fatalf("migration did not restore session settings: sql_mode=%s sql_quote_show_create=%d", sessionMode, quoteShowCreate)
+	if !strings.Contains(sessionMode, "ANSI_QUOTES") || !strings.Contains(sessionMode, "NO_BACKSLASH_ESCAPES") || quoteShowCreate != 0 || !sessionResults.Valid || sessionResults.String != "binary" {
+		t.Fatalf("migration did not restore session settings: sql_mode=%s sql_quote_show_create=%d results=%v", sessionMode, quoteShowCreate, sessionResults)
 	}
 
 	for _, table := range []string{attributeTable, trashTable} {
@@ -245,6 +294,31 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	}
 	if unicodeDefaultHex != "E3818227" {
 		t.Fatalf("unicode default hex = %s, want E3818227", unicodeDefaultHex)
+	}
+
+	if _, err := db.Exec("SET SESSION character_set_client = utf8mb4, collation_connection = utf8mb4_0900_ai_ci, character_set_results = utf8mb4"); err != nil {
+		t.Fatalf("restore utf8mb4 insertion charsets: %v", err)
+	}
+	for _, tc := range []struct {
+		table      string
+		wantLength int
+	}{
+		{largeUnicodeDefaultTable, len(largeUnicodeDefault)},
+		{latinDefaultTable, len("é")},
+	} {
+		if _, err := db.Exec(
+			"insert into `"+tc.table+"` (id, entity_id, attribute_key, created_at, updated_at) values (?, ?, ?, now(), now())",
+			"charset-defaulted", "entity-default", "path",
+		); err != nil {
+			t.Fatalf("insert charset defaulted attribute into %s: %v", tc.table, err)
+		}
+		var gotDefaultLength int
+		if err := db.QueryRow("select length(attribute_value) from `" + tc.table + "` where id = 'charset-defaulted'").Scan(&gotDefaultLength); err != nil {
+			t.Fatal(err)
+		}
+		if gotDefaultLength != tc.wantLength {
+			t.Fatalf("%s default length = %d, want %d", tc.table, gotDefaultLength, tc.wantLength)
+		}
 	}
 
 	if _, err := db.Exec(
