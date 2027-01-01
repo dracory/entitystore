@@ -268,25 +268,183 @@ func (st *storeImplementation) ensureMySQLAttributeValueLongText(tableName strin
 		return nil
 	}
 
-	var showTableName, createTable string
-	if err := st.sqlDB.QueryRow("show create table "+mysqlIdentifier(tableName)).Scan(&showTableName, &createTable); err != nil {
+	return withMySQLCanonicalShowCreateSession(st.sqlDB, func(conn *sql.Conn) error {
+		var showTableName, createTable string
+		if err := conn.QueryRowContext(context.Background(), "show create table "+mysqlIdentifier(tableName)).Scan(&showTableName, &createTable); err != nil {
+			return err
+		}
+		columnDefinition, err := mysqlColumnDefinition(createTable, COLUMN_ATTRIBUTE_VALUE)
+		if err != nil {
+			return err
+		}
+		typeEnd := strings.IndexAny(columnDefinition, " \t\r\n")
+		if typeEnd == -1 {
+			typeEnd = len(columnDefinition)
+		}
+		if typeEnd == 0 {
+			return fmt.Errorf("attribute table %q has malformed column definition %q", tableName, columnDefinition)
+		}
+		if !strings.EqualFold(columnDefinition[:typeEnd], typeName) {
+			return fmt.Errorf("attribute table %q column type changed during inspection", tableName)
+		}
+		columnDefinition = mysqlHexEncodeStringDefault("longtext" + columnDefinition[typeEnd:])
+
+		_, err = conn.ExecContext(context.Background(), "alter table "+mysqlIdentifier(tableName)+" modify "+mysqlIdentifier(COLUMN_ATTRIBUTE_VALUE)+" "+columnDefinition)
 		return err
-	}
-	columnDefinition, err := mysqlColumnDefinition(createTable, COLUMN_ATTRIBUTE_VALUE)
+	})
+}
+
+// withMySQLCanonicalShowCreateSession pins one connection and normalizes the
+// session options that change SHOW CREATE TABLE serialization. Settings are
+// restored before the connection returns to the pool.
+func withMySQLCanonicalShowCreateSession(sqlDB *sql.DB, fn func(*sql.Conn) error) (err error) {
+	conn, err := sqlDB.Conn(context.Background())
 	if err != nil {
 		return err
 	}
-	typeEnd := strings.IndexAny(columnDefinition, " \t\r\n")
-	if typeEnd < 1 {
-		return fmt.Errorf("attribute table %q has malformed column definition %q", tableName, columnDefinition)
-	}
-	if !strings.EqualFold(columnDefinition[:typeEnd], typeName) {
-		return fmt.Errorf("attribute table %q column type changed during inspection", tableName)
-	}
-	columnDefinition = "longtext" + columnDefinition[typeEnd:]
+	defer conn.Close()
 
-	_, err = st.sqlDB.Exec("alter table " + mysqlIdentifier(tableName) + " modify " + mysqlIdentifier(COLUMN_ATTRIBUTE_VALUE) + " " + columnDefinition)
-	return err
+	var sqlMode string
+	var quoteShowCreate int
+	if err = conn.QueryRowContext(context.Background(), "select @@sql_mode, @@sql_quote_show_create").Scan(&sqlMode, &quoteShowCreate); err != nil {
+		return err
+	}
+	canonicalMode := mysqlModeWithout(sqlMode, "ANSI_QUOTES", "NO_BACKSLASH_ESCAPES")
+	modeChanged := canonicalMode != sqlMode
+	quoteChanged := quoteShowCreate != 1
+
+	if modeChanged {
+		if !isMySQLModeList(canonicalMode) || !isMySQLModeList(sqlMode) {
+			return fmt.Errorf("unsupported mysql sql_mode %q", sqlMode)
+		}
+		if _, err = conn.ExecContext(context.Background(), "set session sql_mode = '"+canonicalMode+"'"); err != nil {
+			return err
+		}
+	}
+	if quoteChanged {
+		if _, err = conn.ExecContext(context.Background(), "set session sql_quote_show_create = 1"); err != nil {
+			return err
+		}
+	}
+
+	defer func() {
+		var restoreErr error
+		if quoteChanged {
+			_, restoreErr = conn.ExecContext(context.Background(), fmt.Sprintf("set session sql_quote_show_create = %d", quoteShowCreate))
+		}
+		if modeChanged {
+			if _, modeErr := conn.ExecContext(context.Background(), "set session sql_mode = '"+sqlMode+"'"); restoreErr == nil {
+				restoreErr = modeErr
+			}
+		}
+		if err == nil {
+			err = restoreErr
+		}
+	}()
+
+	return fn(conn)
+}
+
+func mysqlModeWithout(mode string, removed ...string) string {
+	parts := strings.Split(mode, ",")
+	kept := parts[:0]
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		skip := false
+		for _, remove := range removed {
+			if strings.EqualFold(part, remove) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, ",")
+}
+
+func isMySQLModeList(value string) bool {
+	for _, c := range value {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == ',' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// mysqlHexEncodeStringDefault rewrites simple string-literal expression
+// defaults as hexadecimal literals. Replaying SHOW CREATE TABLE text can
+// double-decode backslash escapes inside expression defaults, while a hex
+// literal carries the already-decoded bytes without relying on sql_mode.
+func mysqlHexEncodeStringDefault(definition string) string {
+	marker := " DEFAULT ("
+	start := strings.Index(strings.ToUpper(definition), marker)
+	if start == -1 {
+		return definition
+	}
+	pos := start + len(marker)
+	charset := "utf8mb4"
+	if pos < len(definition) && definition[pos] == '_' {
+		end := pos + 1
+		for end < len(definition) && ((definition[end] >= 'a' && definition[end] <= 'z') || (definition[end] >= '0' && definition[end] <= '9') || definition[end] == '_') {
+			end++
+		}
+		if end == pos+1 || end >= len(definition) || definition[end] != 39 {
+			return definition
+		}
+		charset = definition[pos+1 : end]
+		pos = end
+	}
+	if pos >= len(definition) || definition[pos] != 39 {
+		return definition
+	}
+	pos++
+	var decoded []byte
+	closed := false
+	for pos < len(definition) {
+		c := definition[pos]
+		if c == 39 {
+			if pos+1 < len(definition) && definition[pos+1] == 39 {
+				decoded = append(decoded, byte(39))
+				pos += 2
+				continue
+			}
+			pos++
+			closed = true
+			break
+		}
+		if c == 92 && pos+1 < len(definition) {
+			pos++
+			switch definition[pos] {
+			case '0':
+				decoded = append(decoded, 0)
+			case 'n':
+				decoded = append(decoded, byte(10))
+			case 'r':
+				decoded = append(decoded, byte(13))
+			case 't':
+				decoded = append(decoded, byte(9))
+			case 'b':
+				decoded = append(decoded, byte(8))
+			case 'Z':
+				decoded = append(decoded, 26)
+			default:
+				decoded = append(decoded, definition[pos])
+			}
+			pos++
+			continue
+		}
+		decoded = append(decoded, c)
+		pos++
+	}
+	if !closed || pos >= len(definition) || definition[pos] != ')' {
+		return definition
+	}
+	end := pos + 1
+	replacement := " DEFAULT (CONVERT(X'" + fmt.Sprintf("%x", decoded) + "' USING " + charset + "))"
+	return definition[:start] + replacement + definition[end:]
 }
 
 // mysqlColumnDefinition extracts one column definition from SHOW CREATE TABLE.

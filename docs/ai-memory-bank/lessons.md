@@ -383,6 +383,6 @@ Batch counterpart to `WithEntityID` for killing N+1 attribute loads (e.g. a hub 
 
 **Problem:** MySQL `ALTER TABLE ... MODIFY` replaces the whole column definition. Widening `attribute_value` with only `LONGTEXT` resets an explicit column collation, nullability, default, and comment to table defaults; collation changes can alter comparison behavior such as `AttributeCompareAndSwap`.
 
-**Solution:** Read the canonical column definition from `SHOW CREATE TABLE`, replace only the data-type token with `longtext`, and execute `ALTER TABLE ... MODIFY` with the remaining definition unchanged. Regression coverage uses a column-level `utf8mb4_bin` collation on a table defaulting to `utf8mb4_general_ci` and verifies both metadata and case-sensitive compare-and-swap behavior.
+**Solution:** Read the canonical column definition from `SHOW CREATE TABLE` on a pinned connection normalized away from `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES`, replace only the data-type token with `longtext`, and rewrite simple string-literal expression defaults as hexadecimal literals before executing `ALTER TABLE ... MODIFY` with the remaining definition unchanged. Regression coverage uses a column-level `utf8mb4_bin` collation on a table defaulting to `utf8mb4_general_ci` and verifies both metadata and case-sensitive compare-and-swap behavior.
 
 **Lesson:** Never rewrite a MySQL column definition from a subset of inspected attributes when a full canonical definition is available; `MODIFY` is destructive to omitted attributes.

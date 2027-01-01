@@ -29,6 +29,7 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	if err := db.Ping(); err != nil {
 		t.Fatal(err)
 	}
+	db.SetMaxOpenConns(1)
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	entityTable := "es_entity_" + suffix
@@ -45,17 +46,21 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	// with a case-sensitive column collation that differs from the table default.
 	legacyAttributeSQL := func(table string, trash bool) string {
 		trashColumns := ""
+		attributeColumn := "attribute_value text collate utf8mb4_bin not null default ('a\\\\b') comment 'legacy\\\\attribute value',"
+		tableOptions := ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
 		if trash {
 			trashColumns = ", deleted_at datetime not null, deleted_by varchar(40) not null"
+			attributeColumn = "attribute_value text,"
+			tableOptions = ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
 		}
 		return "CREATE TABLE `" + table + "` (" +
 			"id varchar(40) not null primary key," +
 			"entity_id varchar(40) not null," +
 			"attribute_key varchar(255) not null," +
-			"attribute_value text collate utf8mb4_bin not null comment 'legacy attribute value'," +
+			attributeColumn +
 			"created_at datetime not null," +
 			"updated_at datetime not null" + trashColumns +
-			") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+			tableOptions
 	}
 	for _, stmt := range []string{
 		legacyAttributeSQL(attributeTable, false),
@@ -64,6 +69,29 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("create legacy table: %v", err)
 		}
+	}
+
+	if _, err := db.Exec(
+		"insert into `"+attributeTable+"` (id, entity_id, attribute_key, created_at, updated_at) values (?, ?, ?, now(), now())",
+		"pre-migration-default", "entity-default", "path",
+	); err != nil {
+		t.Fatalf("insert pre-migration defaulted attribute: %v", err)
+	}
+	var preMigrationHex string
+	if err := db.QueryRow("select hex(attribute_value) from `" + attributeTable + "` where id = 'pre-migration-default'").Scan(&preMigrationHex); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("delete from `" + attributeTable + "` where id = 'pre-migration-default'"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exercise the migration from session modes that alter SHOW CREATE TABLE
+	// quoting and backslash interpretation.
+	if _, err := db.Exec("SET SESSION sql_mode = 'STRICT_ALL_TABLES,ANSI_QUOTES,NO_BACKSLASH_ESCAPES'"); err != nil {
+		t.Fatalf("set ansi/no-backslash sql_mode: %v", err)
+	}
+	if _, err := db.Exec("SET SESSION sql_quote_show_create = 0"); err != nil {
+		t.Fatalf("disable sql_quote_show_create: %v", err)
 	}
 
 	store, err := NewStore(NewStoreOptions{
@@ -78,7 +106,24 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	}
 	_ = store
 
+	var sessionMode string
+	var quoteShowCreate int
+	if err := db.QueryRow("select @@sql_mode, @@sql_quote_show_create").Scan(&sessionMode, &quoteShowCreate); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sessionMode, "ANSI_QUOTES") || !strings.Contains(sessionMode, "NO_BACKSLASH_ESCAPES") || quoteShowCreate != 0 {
+		t.Fatalf("migration did not restore session settings: sql_mode=%s sql_quote_show_create=%d", sessionMode, quoteShowCreate)
+	}
+
 	for _, table := range []string{attributeTable, trashTable} {
+		wantCollation := "utf8mb4_bin"
+		wantNullable := "NO"
+		wantComment := "legacy\\attribute value"
+		if table == trashTable {
+			wantCollation = "utf8mb4_0900_ai_ci"
+			wantNullable = "YES"
+			wantComment = ""
+		}
 		var dataType, collation, nullable, comment string
 		if err := db.QueryRow(
 			"select data_type, collation_name, is_nullable, column_comment from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?",
@@ -89,14 +134,14 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 		if !strings.EqualFold(dataType, "longtext") {
 			t.Fatalf("%s.%s type = %s, want longtext", table, COLUMN_ATTRIBUTE_VALUE, dataType)
 		}
-		if !strings.EqualFold(collation, "utf8mb4_bin") {
-			t.Fatalf("%s.%s collation = %s, want utf8mb4_bin", table, COLUMN_ATTRIBUTE_VALUE, collation)
+		if !strings.EqualFold(collation, wantCollation) {
+			t.Fatalf("%s.%s collation = %s, want %s", table, COLUMN_ATTRIBUTE_VALUE, collation, wantCollation)
 		}
-		if !strings.EqualFold(nullable, "NO") {
-			t.Fatalf("%s.%s nullable = %s, want NO", table, COLUMN_ATTRIBUTE_VALUE, nullable)
+		if !strings.EqualFold(nullable, wantNullable) {
+			t.Fatalf("%s.%s nullable = %s, want %s", table, COLUMN_ATTRIBUTE_VALUE, nullable, wantNullable)
 		}
-		if comment != "legacy attribute value" {
-			t.Fatalf("%s.%s comment = %q, want legacy attribute value", table, COLUMN_ATTRIBUTE_VALUE, comment)
+		if comment != wantComment {
+			t.Fatalf("%s.%s comment = %q, want %q", table, COLUMN_ATTRIBUTE_VALUE, comment, wantComment)
 		}
 	}
 
@@ -113,6 +158,26 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	}
 	if gotLength != len(large) {
 		t.Fatalf("stored attribute length = %d, want %d", gotLength, len(large))
+	}
+
+	// Expression defaults are evaluated using the inserting session's sql_mode,
+	// so verify the stored default from a canonical mode after proving the
+	// migration itself ran under the hostile modes above.
+	if _, err := db.Exec("SET SESSION sql_mode = 'STRICT_ALL_TABLES'"); err != nil {
+		t.Fatalf("restore canonical sql_mode: %v", err)
+	}
+	if _, err := db.Exec(
+		"insert into `"+attributeTable+"` (id, entity_id, attribute_key, created_at, updated_at) values (?, ?, ?, now(), now())",
+		"defaulted", "entity-default", "path",
+	); err != nil {
+		t.Fatalf("insert defaulted attribute: %v", err)
+	}
+	var defaultHex string
+	if err := db.QueryRow("select hex(attribute_value) from `" + attributeTable + "` where id = 'defaulted'").Scan(&defaultHex); err != nil {
+		t.Fatal(err)
+	}
+	if defaultHex != "615C62" {
+		t.Fatalf("default attribute hex = %s, want 615C62 (one backslash)", defaultHex)
 	}
 
 	if _, err := db.Exec(
