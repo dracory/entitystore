@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"reflect"
 	"strings"
 
 	"github.com/dracory/neat"
@@ -29,6 +31,8 @@ type storeImplementation struct {
 	entityTaxonomyTableName    string
 	taxonomiesEnabled          bool
 	db                         *neat.Database
+	sqlDB                      *sql.DB
+	mysqlBackend               bool
 	txq                        orm.Query // non-nil inside Transaction: all statements route to the bound tx
 	automigrateEnabled         bool
 	debugEnabled               bool
@@ -206,6 +210,9 @@ func (st *storeImplementation) entityTableCreate() error {
 
 func (st *storeImplementation) attributeTableCreate() error {
 	if st.db.Schema().HasTable(st.attributeTableName) {
+		if err := st.ensureMySQLAttributeValueLongText(st.attributeTableName); err != nil {
+			return err
+		}
 		return st.ensureAttributeKeyIndex(st.attributeTableName)
 	}
 	return st.db.Schema().Create(st.attributeTableName, func(table contractsschema.Blueprint) {
@@ -213,13 +220,298 @@ func (st *storeImplementation) attributeTableCreate() error {
 		table.Primary(COLUMN_ID)
 		table.String(COLUMN_ENTITY_ID, ID_COLUMN_LENGTH)
 		table.String(COLUMN_ATTRIBUTE_KEY, 255)
-		table.Text(COLUMN_ATTRIBUTE_VALUE)
+		table.LongText(COLUMN_ATTRIBUTE_VALUE)
 		table.DateTime(COLUMN_CREATED_AT)
 		table.DateTime(COLUMN_UPDATED_AT)
 		table.Index(COLUMN_ENTITY_ID)
 		table.Index(COLUMN_ATTRIBUTE_KEY)
 		table.Unique(COLUMN_ENTITY_ID, COLUMN_ATTRIBUTE_KEY)
 	})
+}
+
+// sqlDBIsMySQL reports whether an already-open handle uses a MySQL-compatible
+// driver. NewStore receives only the handle, not the original DSN, so driver
+// detection has to happen at the construction boundary.
+func sqlDBIsMySQL(sqlDB *sql.DB) bool {
+	if sqlDB == nil || sqlDB.Driver() == nil {
+		return false
+	}
+	name := strings.ToLower(reflect.TypeOf(sqlDB.Driver()).String())
+	return strings.Contains(name, "mysql") || strings.Contains(name, "maria")
+}
+
+// ensureMySQLAttributeValueLongText widens attribute values on pre-existing
+// MySQL tables. MySQL TEXT rejects values over 64 KiB in strict mode; workflow
+// node settings can legitimately exceed that. Other backends already map TEXT
+// to an unbounded or large-equivalent type, and SQLite cannot alter column
+// types in place, so the migration is intentionally MySQL-only.
+func (st *storeImplementation) ensureMySQLAttributeValueLongText(tableName string) error {
+	if !st.mysqlBackend {
+		return nil
+	}
+
+	var typeName string
+	err := st.sqlDB.QueryRow(
+		`SELECT DATA_TYPE
+		 FROM information_schema.COLUMNS
+		 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+		tableName,
+		COLUMN_ATTRIBUTE_VALUE,
+	).Scan(&typeName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("attribute table %q is missing column %q", tableName, COLUMN_ATTRIBUTE_VALUE)
+	}
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(typeName, "longtext") {
+		return nil
+	}
+
+	return withMySQLCanonicalShowCreateSession(st.sqlDB, func(conn *sql.Conn) error {
+		var showTableName, createTable string
+		if err := conn.QueryRowContext(context.Background(), "show create table "+mysqlIdentifier(tableName)).Scan(&showTableName, &createTable); err != nil {
+			return err
+		}
+		columnDefinition, err := mysqlColumnDefinition(createTable, COLUMN_ATTRIBUTE_VALUE)
+		if err != nil {
+			return err
+		}
+		typeEnd := strings.IndexAny(columnDefinition, " \t\r\n")
+		if typeEnd == -1 {
+			typeEnd = len(columnDefinition)
+		}
+		if typeEnd == 0 {
+			return fmt.Errorf("attribute table %q has malformed column definition %q", tableName, columnDefinition)
+		}
+		if !strings.EqualFold(columnDefinition[:typeEnd], typeName) {
+			return fmt.Errorf("attribute table %q column type changed during inspection", tableName)
+		}
+		columnDefinition = mysqlHexEncodeStringDefault("longtext" + columnDefinition[typeEnd:])
+
+		_, err = conn.ExecContext(context.Background(), "alter table "+mysqlIdentifier(tableName)+" modify "+mysqlIdentifier(COLUMN_ATTRIBUTE_VALUE)+" "+columnDefinition)
+		return err
+	})
+}
+
+// withMySQLCanonicalShowCreateSession pins one connection and normalizes the
+// session options that change SHOW CREATE TABLE serialization. Settings are
+// restored before the connection returns to the pool.
+func withMySQLCanonicalShowCreateSession(sqlDB *sql.DB, fn func(*sql.Conn) error) (err error) {
+	conn, err := sqlDB.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	var sqlMode, clientCharset, connectionCharset, collationConnection string
+	var resultsCharset sql.NullString
+	var quoteShowCreate int
+	if err = conn.QueryRowContext(context.Background(), "select @@sql_mode, @@sql_quote_show_create, @@character_set_client, @@character_set_connection, @@collation_connection, @@character_set_results").Scan(&sqlMode, &quoteShowCreate, &clientCharset, &connectionCharset, &collationConnection, &resultsCharset); err != nil {
+		return err
+	}
+	canonicalMode := mysqlModeWithout(sqlMode, "ANSI_QUOTES", "NO_BACKSLASH_ESCAPES")
+	modeChanged := canonicalMode != sqlMode
+	quoteChanged := quoteShowCreate != 1
+	charsetChanged := clientCharset != "utf8mb4" || connectionCharset != "utf8mb4" || !resultsCharset.Valid || resultsCharset.String != "binary"
+
+	if modeChanged {
+		if !isMySQLModeList(canonicalMode) || !isMySQLModeList(sqlMode) {
+			return fmt.Errorf("unsupported mysql sql_mode %q", sqlMode)
+		}
+		if _, err = conn.ExecContext(context.Background(), "set session sql_mode = '"+canonicalMode+"'"); err != nil {
+			return err
+		}
+	}
+	if quoteChanged {
+		if _, err = conn.ExecContext(context.Background(), "set session sql_quote_show_create = 1"); err != nil {
+			return err
+		}
+	}
+	if charsetChanged {
+		if _, err = conn.ExecContext(context.Background(), "set session character_set_client = utf8mb4, character_set_connection = utf8mb4, character_set_results = binary"); err != nil {
+			return err
+		}
+	}
+
+	defer func() {
+		var restoreErr error
+		if charsetChanged {
+			if !isMySQLCharsetName(clientCharset) || !isMySQLCharsetName(collationConnection) || (resultsCharset.Valid && !isMySQLCharsetName(resultsCharset.String)) {
+				if err == nil {
+					err = fmt.Errorf("unsupported mysql character set or collation")
+				}
+				return
+			}
+			restoreResults := "NULL"
+			if resultsCharset.Valid {
+				restoreResults = resultsCharset.String
+			}
+			_, restoreErr = conn.ExecContext(context.Background(), fmt.Sprintf("set session character_set_client = %s, collation_connection = %s, character_set_results = %s", clientCharset, collationConnection, restoreResults))
+		}
+		if quoteChanged {
+			if _, err := conn.ExecContext(context.Background(), fmt.Sprintf("set session sql_quote_show_create = %d", quoteShowCreate)); restoreErr == nil {
+				restoreErr = err
+			}
+		}
+		if modeChanged {
+			if _, modeErr := conn.ExecContext(context.Background(), "set session sql_mode = '"+sqlMode+"'"); restoreErr == nil {
+				restoreErr = modeErr
+			}
+		}
+		if err == nil {
+			err = restoreErr
+		}
+	}()
+
+	return fn(conn)
+}
+
+func isMySQLCharsetName(value string) bool {
+	for _, c := range value {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			continue
+		}
+		return false
+	}
+	return value != ""
+}
+
+func mysqlModeWithout(mode string, removed ...string) string {
+	parts := strings.Split(mode, ",")
+	kept := parts[:0]
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		skip := false
+		for _, remove := range removed {
+			if strings.EqualFold(part, remove) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, ",")
+}
+
+func isMySQLModeList(value string) bool {
+	for _, c := range value {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == ',' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// mysqlHexEncodeStringDefault rewrites simple string-literal expression
+// defaults as hexadecimal literals. Replaying SHOW CREATE TABLE text can
+// double-decode backslash escapes inside expression defaults, while a hex
+// literal carries the already-decoded bytes without relying on sql_mode.
+func mysqlHexEncodeStringDefault(definition string) string {
+	marker := " DEFAULT ("
+	start := strings.Index(strings.ToUpper(definition), marker)
+	if start == -1 {
+		return definition
+	}
+	pos := start + len(marker)
+	charset := "utf8mb4"
+	if pos < len(definition) && definition[pos] == '_' {
+		end := pos + 1
+		for end < len(definition) && ((definition[end] >= 'a' && definition[end] <= 'z') || (definition[end] >= '0' && definition[end] <= '9') || definition[end] == '_') {
+			end++
+		}
+		if end == pos+1 || end >= len(definition) || definition[end] != 39 {
+			return definition
+		}
+		charset = definition[pos+1 : end]
+		pos = end
+	}
+	if pos >= len(definition) || definition[pos] != 39 {
+		return definition
+	}
+	pos++
+	var decoded []byte
+	closed := false
+	for pos < len(definition) {
+		c := definition[pos]
+		if c == 39 {
+			if pos+1 < len(definition) && definition[pos+1] == 39 {
+				decoded = append(decoded, byte(39))
+				pos += 2
+				continue
+			}
+			pos++
+			closed = true
+			break
+		}
+		if c == 92 && pos+1 < len(definition) {
+			pos++
+			switch definition[pos] {
+			case '0':
+				decoded = append(decoded, 0)
+			case 'n':
+				decoded = append(decoded, byte(10))
+			case 'r':
+				decoded = append(decoded, byte(13))
+			case 't':
+				decoded = append(decoded, byte(9))
+			case 'b':
+				decoded = append(decoded, byte(8))
+			case 'Z':
+				decoded = append(decoded, 26)
+			default:
+				decoded = append(decoded, definition[pos])
+			}
+			pos++
+			continue
+		}
+		decoded = append(decoded, c)
+		pos++
+	}
+	if !closed || pos >= len(definition) || definition[pos] != ')' {
+		return definition
+	}
+	needsHex := false
+	for _, c := range decoded {
+		if c == 92 {
+			needsHex = true
+			break
+		}
+	}
+	if !needsHex {
+		return definition
+	}
+	end := pos + 1
+	replacement := " DEFAULT (CONVERT(X'" + fmt.Sprintf("%x", decoded) + "' USING " + charset + "))"
+	return definition[:start] + replacement + definition[end:]
+}
+
+// mysqlColumnDefinition extracts one column definition from SHOW CREATE TABLE.
+// Reusing MySQL's canonical definition preserves collation, character set,
+// nullability, defaults, comments, and any other supported attributes exactly;
+// replacing only the type token avoids resetting them to table defaults.
+func mysqlColumnDefinition(createTable, columnName string) (string, error) {
+	quotedName := "`" + strings.ReplaceAll(columnName, "`", "``") + "`"
+	for _, line := range strings.Split(createTable, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, quotedName+" ") {
+			continue
+		}
+		definition := strings.TrimSpace(strings.TrimPrefix(line, quotedName))
+		return strings.TrimSuffix(definition, ","), nil
+	}
+	return "", fmt.Errorf("column %q not found in SHOW CREATE TABLE output", columnName)
+}
+
+func mysqlIdentifier(identifier string) string {
+	parts := strings.Split(identifier, ".")
+	for i, part := range parts {
+		parts[i] = "`" + strings.ReplaceAll(part, "`", "``") + "`"
+	}
+	return strings.Join(parts, ".")
 }
 
 // ensureAttributeKeyIndex adds the attribute_key lookup index to
@@ -287,6 +579,9 @@ func (st *storeImplementation) entityTrashTableCreate() error {
 
 func (st *storeImplementation) attributeTrashTableCreate() error {
 	if st.db.Schema().HasTable(st.attributeTrashTableName) {
+		if err := st.ensureMySQLAttributeValueLongText(st.attributeTrashTableName); err != nil {
+			return err
+		}
 		return st.ensureAttributeKeyIndex(st.attributeTrashTableName)
 	}
 	return st.db.Schema().Create(st.attributeTrashTableName, func(table contractsschema.Blueprint) {
@@ -294,7 +589,7 @@ func (st *storeImplementation) attributeTrashTableCreate() error {
 		table.Primary(COLUMN_ID)
 		table.String(COLUMN_ENTITY_ID, ID_COLUMN_LENGTH)
 		table.String(COLUMN_ATTRIBUTE_KEY, 255)
-		table.Text(COLUMN_ATTRIBUTE_VALUE)
+		table.LongText(COLUMN_ATTRIBUTE_VALUE)
 		table.DateTime(COLUMN_CREATED_AT)
 		table.DateTime(COLUMN_UPDATED_AT)
 		table.DateTime(COLUMN_DELETED_AT)

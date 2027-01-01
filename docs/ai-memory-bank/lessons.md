@@ -370,3 +370,19 @@ Batch counterpart to `WithEntityID` for killing N+1 attribute loads (e.g. a hub 
 **Solution:** When the table exists, `ensureAttributeKeyIndex` checks `Schema().GetIndexes` for a single-column index on `attribute_key` and issues `Schema().Table(name, func(bp){ bp.Index(...) })` when absent — neat compiles that to `ALTER TABLE ADD INDEX` (MySQL) or `CREATE INDEX` (SQLite/Postgres). If creation fails, the check runs once more before returning the error because another application instance may have won the automigration race and created the same index.
 
 **Lesson:** Any index/column addition for existing deployments needs an explicit ensure step in MigrateUp; the `HasTable → Create` pattern alone only covers fresh installs. Ensure steps that run in every application instance must also be race-tolerant: check-then-create is not atomic across concurrent startups. TEXT columns cannot be indexed on MySQL without a prefix length — index the selective VARCHAR key and let the value predicate filter the narrowed rows.
+
+### MySQL Attribute Value Capacity (2026-12-31)
+
+**Problem:** MySQL `TEXT` rejects attribute values over 64 KiB in strict mode, and existing tables are not fixed by only changing the create-table definition.
+
+**Solution:** Create `attribute_value` as `LONGTEXT` and, during automigration of pre-existing MySQL tables, inspect the column and issue a fluent `LongText(...).Change()` alteration. Gate the alteration to MySQL-compatible drivers because SQLite cannot alter column types in place and PostgreSQL `text` is already unbounded.
+
+**Lesson:** Store-schema fixes must cover both fresh tables and idempotent migration of existing tables, with driver-specific DDL gated at the constructor boundary.
+
+### Update (2027-01-01): Preserve MySQL Column Attributes During Type Widening
+
+**Problem:** MySQL `ALTER TABLE ... MODIFY` replaces the whole column definition. Widening `attribute_value` with only `LONGTEXT` resets an explicit column collation, nullability, default, and comment to table defaults; collation changes can alter comparison behavior such as `AttributeCompareAndSwap`.
+
+**Solution:** Read the canonical column definition from `SHOW CREATE TABLE` on a pinned connection normalized away from `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES`; use a UTF-8 client/connection charset with binary results so charset-introduced literal bytes survive the round trip. Replace only the data-type token with `longtext`; preserve escape-free and Unicode literals as captured, but rewrite simple defaults whose decoded value contains a backslash as hexadecimal literals. Restore SQL modes, quoting, result charset (including SQL `NULL`), and connection collation before returning the connection to the caller pool. Regression coverage verifies metadata, large ASCII/Unicode defaults, Latin-1 bytes, quoted UTF-8 defaults, session restoration, and case-sensitive compare-and-swap behavior.
+
+**Lesson:** Never rewrite a MySQL column definition from a subset of inspected attributes when a full canonical definition is available; `MODIFY` is destructive to omitted attributes.
