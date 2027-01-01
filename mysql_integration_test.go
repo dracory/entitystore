@@ -125,8 +125,11 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	}
 
 	// Exercise the migration from session modes that alter SHOW CREATE TABLE
-	// quoting and backslash interpretation.
-	if _, err := db.Exec("SET SESSION sql_mode = 'STRICT_ALL_TABLES,ANSI_QUOTES,NO_BACKSLASH_ESCAPES'"); err != nil {
+	// quoting and backslash interpretation. ANSI is a composite alias:
+	// MySQL reports both the alias and its expanded modes (including
+	// ANSI_QUOTES), and setting a mode list that still contains ANSI
+	// reintroduces ANSI_QUOTES.
+	if _, err := db.Exec("SET SESSION sql_mode = 'STRICT_ALL_TABLES,ANSI,NO_BACKSLASH_ESCAPES'"); err != nil {
 		t.Fatalf("set ansi/no-backslash sql_mode: %v", err)
 	}
 	if _, err := db.Exec("SET SESSION sql_quote_show_create = 0"); err != nil {
@@ -199,7 +202,7 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	if err := db.QueryRow("select @@sql_mode, @@sql_quote_show_create, @@character_set_results").Scan(&sessionMode, &quoteShowCreate, &sessionResults); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(sessionMode, "ANSI_QUOTES") || !strings.Contains(sessionMode, "NO_BACKSLASH_ESCAPES") || quoteShowCreate != 0 || !sessionResults.Valid || sessionResults.String != "binary" {
+	if !strings.Contains(sessionMode, "ANSI") || !strings.Contains(sessionMode, "NO_BACKSLASH_ESCAPES") || quoteShowCreate != 0 || !sessionResults.Valid || sessionResults.String != "binary" {
 		t.Fatalf("migration did not restore session settings: sql_mode=%s sql_quote_show_create=%d results=%v", sessionMode, quoteShowCreate, sessionResults)
 	}
 

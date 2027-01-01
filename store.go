@@ -310,7 +310,7 @@ func withMySQLCanonicalShowCreateSession(sqlDB *sql.DB, fn func(*sql.Conn) error
 	if err = conn.QueryRowContext(context.Background(), "select @@sql_mode, @@sql_quote_show_create, @@character_set_client, @@character_set_connection, @@collation_connection, @@character_set_results").Scan(&sqlMode, &quoteShowCreate, &clientCharset, &connectionCharset, &collationConnection, &resultsCharset); err != nil {
 		return err
 	}
-	canonicalMode := mysqlModeWithout(sqlMode, "ANSI_QUOTES", "NO_BACKSLASH_ESCAPES")
+	canonicalMode := mysqlModeWithout(sqlMode, "ANSI", "ANSI_QUOTES", "NO_BACKSLASH_ESCAPES")
 	modeChanged := canonicalMode != sqlMode
 	quoteChanged := quoteShowCreate != 1
 	charsetChanged := clientCharset != "utf8mb4" || connectionCharset != "utf8mb4" || !resultsCharset.Valid || resultsCharset.String != "binary"

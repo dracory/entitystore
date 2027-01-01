@@ -386,3 +386,11 @@ Batch counterpart to `WithEntityID` for killing N+1 attribute loads (e.g. a hub 
 **Solution:** Read the canonical column definition from `SHOW CREATE TABLE` on a pinned connection normalized away from `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES`; use a UTF-8 client/connection charset with binary results so charset-introduced literal bytes survive the round trip. Replace only the data-type token with `longtext`; preserve escape-free and Unicode literals as captured, but rewrite simple defaults whose decoded value contains a backslash as hexadecimal literals. Restore SQL modes, quoting, result charset (including SQL `NULL`), and connection collation before returning the connection to the caller pool. Regression coverage verifies metadata, large ASCII/Unicode defaults, Latin-1 bytes, quoted UTF-8 defaults, session restoration, and case-sensitive compare-and-swap behavior.
 
 **Lesson:** Never rewrite a MySQL column definition from a subset of inspected attributes when a full canonical definition is available; `MODIFY` is destructive to omitted attributes.
+
+### Update (2027-01-01): Remove Composite ANSI Mode When Canonicalizing SHOW CREATE
+
+**Problem:** MySQL reports the composite `ANSI` SQL mode alongside its expansion. Removing only `ANSI_QUOTES` left `ANSI` in the temporary mode list, and setting that list made MySQL re-expand `ANSI` and re-enable `ANSI_QUOTES`; `SHOW CREATE TABLE` still emitted double-quoted identifiers, so the column parser failed.
+
+**Solution:** Remove both `ANSI` and `ANSI_QUOTES` (plus `NO_BACKSLASH_ESCAPES`) from the temporary mode while preserving the original string for restoration. The MySQL integration test now runs the migration from `STRICT_ALL_TABLES,ANSI,NO_BACKSLASH_ESCAPES` and was verified red against the old canonicalization.
+
+**Lesson:** When normalizing MySQL `sql_mode`, treat composite aliases as modes that re-expand on `SET`; removing one expanded component is insufficient while its alias remains.
