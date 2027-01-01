@@ -442,6 +442,16 @@ func mysqlHexEncodeStringDefault(definition string) string {
 	if !closed || pos >= len(definition) || definition[pos] != ')' {
 		return definition
 	}
+	hasBackslash := false
+	for _, c := range decoded {
+		if c == 92 {
+			hasBackslash = true
+			break
+		}
+	}
+	if !hasBackslash {
+		return definition
+	}
 	end := pos + 1
 	replacement := " DEFAULT (CONVERT(X'" + fmt.Sprintf("%x", decoded) + "' USING " + charset + "))"
 	return definition[:start] + replacement + definition[end:]

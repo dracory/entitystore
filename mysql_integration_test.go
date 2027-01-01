@@ -35,7 +35,9 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	entityTable := "es_entity_" + suffix
 	attributeTable := "es_attr_" + suffix
 	trashTable := attributeTable + "_trash"
+	largeDefaultTable := attributeTable + "_large"
 	t.Cleanup(func() {
+		_, _ = db.Exec("DROP TABLE IF EXISTS `" + largeDefaultTable + "`")
 		_, _ = db.Exec("DROP TABLE IF EXISTS `" + trashTable + "`")
 		_, _ = db.Exec("DROP TABLE IF EXISTS `" + attributeTable + "`")
 		_, _ = db.Exec("DROP TABLE IF EXISTS `" + entityTable + "_trash`")
@@ -105,6 +107,22 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 		t.Fatalf("NewStore automigrate: %v", err)
 	}
 	_ = store
+
+	largeDefault := strings.Repeat("y", 40*1024)
+	largeDefaultSQL := "CREATE TABLE `" + largeDefaultTable + "` (" +
+		"id varchar(40) not null primary key," +
+		"entity_id varchar(40) not null," +
+		"attribute_key varchar(255) not null," +
+		"attribute_value text not null default ('" + largeDefault + "')," +
+		"created_at datetime not null," +
+		"updated_at datetime not null" +
+		") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+	if _, err := db.Exec(largeDefaultSQL); err != nil {
+		t.Fatalf("create large-default legacy table: %v", err)
+	}
+	if err := store.(*storeImplementation).ensureMySQLAttributeValueLongText(largeDefaultTable); err != nil {
+		t.Fatalf("large-default migration: %v", err)
+	}
 
 	var sessionMode string
 	var quoteShowCreate int
@@ -178,6 +196,20 @@ func TestMySQLAttributeValueMigration(t *testing.T) {
 	}
 	if defaultHex != "615C62" {
 		t.Fatalf("default attribute hex = %s, want 615C62 (one backslash)", defaultHex)
+	}
+
+	if _, err := db.Exec(
+		"insert into `"+largeDefaultTable+"` (id, entity_id, attribute_key, created_at, updated_at) values (?, ?, ?, now(), now())",
+		"large-defaulted", "entity-default", "path",
+	); err != nil {
+		t.Fatalf("insert large defaulted attribute: %v", err)
+	}
+	var largeDefaultLength int
+	if err := db.QueryRow("select length(attribute_value) from `" + largeDefaultTable + "` where id = 'large-defaulted'").Scan(&largeDefaultLength); err != nil {
+		t.Fatal(err)
+	}
+	if largeDefaultLength != len(largeDefault) {
+		t.Fatalf("large default length = %d, want %d", largeDefaultLength, len(largeDefault))
 	}
 
 	if _, err := db.Exec(
