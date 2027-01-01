@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/dracory/dataobject v1.8.1
-	github.com/dracory/neat v0.69.0
+	github.com/dracory/neat v0.70.0
 	github.com/dromara/carbon/v2 v2.7.3
 	github.com/go-sql-driver/mysql v1.10.1
 	github.com/spf13/cast v1.11.0

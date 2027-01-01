@@ -31,6 +31,7 @@ type storeImplementation struct {
 	entityTaxonomyTableName    string
 	taxonomiesEnabled          bool
 	db                         *neat.Database
+	sqlDB                      *sql.DB
 	mysqlBackend               bool
 	txq                        orm.Query // non-nil inside Transaction: all statements route to the bound tx
 	automigrateEnabled         bool
@@ -248,22 +249,69 @@ func (st *storeImplementation) ensureMySQLAttributeValueLongText(tableName strin
 	if !st.mysqlBackend {
 		return nil
 	}
-	columns, err := st.db.Schema().GetColumns(tableName)
+
+	var typeName string
+	err := st.sqlDB.QueryRow(
+		`SELECT DATA_TYPE
+		 FROM information_schema.COLUMNS
+		 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+		tableName,
+		COLUMN_ATTRIBUTE_VALUE,
+	).Scan(&typeName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("attribute table %q is missing column %q", tableName, COLUMN_ATTRIBUTE_VALUE)
+	}
 	if err != nil {
 		return err
 	}
-	for _, column := range columns {
-		if !strings.EqualFold(column.Name, COLUMN_ATTRIBUTE_VALUE) {
+	if strings.EqualFold(typeName, "longtext") {
+		return nil
+	}
+
+	var showTableName, createTable string
+	if err := st.sqlDB.QueryRow("show create table "+mysqlIdentifier(tableName)).Scan(&showTableName, &createTable); err != nil {
+		return err
+	}
+	columnDefinition, err := mysqlColumnDefinition(createTable, COLUMN_ATTRIBUTE_VALUE)
+	if err != nil {
+		return err
+	}
+	typeEnd := strings.IndexAny(columnDefinition, " \t\r\n")
+	if typeEnd < 1 {
+		return fmt.Errorf("attribute table %q has malformed column definition %q", tableName, columnDefinition)
+	}
+	if !strings.EqualFold(columnDefinition[:typeEnd], typeName) {
+		return fmt.Errorf("attribute table %q column type changed during inspection", tableName)
+	}
+	columnDefinition = "longtext" + columnDefinition[typeEnd:]
+
+	_, err = st.sqlDB.Exec("alter table " + mysqlIdentifier(tableName) + " modify " + mysqlIdentifier(COLUMN_ATTRIBUTE_VALUE) + " " + columnDefinition)
+	return err
+}
+
+// mysqlColumnDefinition extracts one column definition from SHOW CREATE TABLE.
+// Reusing MySQL's canonical definition preserves collation, character set,
+// nullability, defaults, comments, and any other supported attributes exactly;
+// replacing only the type token avoids resetting them to table defaults.
+func mysqlColumnDefinition(createTable, columnName string) (string, error) {
+	quotedName := "`" + strings.ReplaceAll(columnName, "`", "``") + "`"
+	for _, line := range strings.Split(createTable, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, quotedName+" ") {
 			continue
 		}
-		if strings.EqualFold(column.TypeName, "longtext") {
-			return nil
-		}
-		return st.db.Schema().Table(tableName, func(table contractsschema.Blueprint) {
-			table.LongText(COLUMN_ATTRIBUTE_VALUE).Change()
-		})
+		definition := strings.TrimSpace(strings.TrimPrefix(line, quotedName))
+		return strings.TrimSuffix(definition, ","), nil
 	}
-	return fmt.Errorf("attribute table %q is missing column %q", tableName, COLUMN_ATTRIBUTE_VALUE)
+	return "", fmt.Errorf("column %q not found in SHOW CREATE TABLE output", columnName)
+}
+
+func mysqlIdentifier(identifier string) string {
+	parts := strings.Split(identifier, ".")
+	for i, part := range parts {
+		parts[i] = "`" + strings.ReplaceAll(part, "`", "``") + "`"
+	}
+	return strings.Join(parts, ".")
 }
 
 // ensureAttributeKeyIndex adds the attribute_key lookup index to

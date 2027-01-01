@@ -378,3 +378,11 @@ Batch counterpart to `WithEntityID` for killing N+1 attribute loads (e.g. a hub 
 **Solution:** Create `attribute_value` as `LONGTEXT` and, during automigration of pre-existing MySQL tables, inspect the column and issue a fluent `LongText(...).Change()` alteration. Gate the alteration to MySQL-compatible drivers because SQLite cannot alter column types in place and PostgreSQL `text` is already unbounded.
 
 **Lesson:** Store-schema fixes must cover both fresh tables and idempotent migration of existing tables, with driver-specific DDL gated at the constructor boundary.
+
+### Update (2027-01-01): Preserve MySQL Column Attributes During Type Widening
+
+**Problem:** MySQL `ALTER TABLE ... MODIFY` replaces the whole column definition. Widening `attribute_value` with only `LONGTEXT` resets an explicit column collation, nullability, default, and comment to table defaults; collation changes can alter comparison behavior such as `AttributeCompareAndSwap`.
+
+**Solution:** Read the canonical column definition from `SHOW CREATE TABLE`, replace only the data-type token with `longtext`, and execute `ALTER TABLE ... MODIFY` with the remaining definition unchanged. Regression coverage uses a column-level `utf8mb4_bin` collation on a table defaulting to `utf8mb4_general_ci` and verifies both metadata and case-sensitive compare-and-swap behavior.
+
+**Lesson:** Never rewrite a MySQL column definition from a subset of inspected attributes when a full canonical definition is available; `MODIFY` is destructive to omitted attributes.
